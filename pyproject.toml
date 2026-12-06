@@ -7,6 +7,8 @@ select = ["E", "F", "W", "B", "S", "I", "SIM", "C4"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
+# Databricks notebook check cells use assert on purpose.
+"pipeline/notebooks/**" = ["S101"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
