@@ -90,12 +90,12 @@ Stage 2 signature: `pipeline/transforms.py::build_silver(store_sales, web_sales,
 | 2 | CI Spark first run | 26 failed, 1 passed (date-string fixtures vs `DateType`); fixtures fixed, assertions unchanged | all pass |
 | 2 | `pipeline/transforms.py` coverage | pending CI `--cov-fail-under=90` | >= 90% |
 | 2 | Silver rows in/out/dropped, revenue reconciliation, runtime (Databricks) | rows 5,038,655 in / 4,799,528 out / 239,127 dropped; revenue 10,749,597,658.46 in / 10,548,824,331.04 out / 200,773,327.42 dropped; exact; runtime not captured | exact reconciliation; <= 5 min |
+| 2 | Databricks `02_silver_checks.py` | All Silver checks passed (uniqueness, reconciliation, schema, Monday, units, revenue, broadcast explain) | pass |
 
 ## Open issues for the human
 - Push the repo and confirm GitHub Actions is green; enable Dependabot alerts and secret scanning.
 - Spark tests are CI-only (D13): do not install PySpark locally. Check the CI `spark-tests` job and paste its test/coverage output.
-- Rerun `02_silver_checks.py` in Databricks after the SQL `EXPLAIN` fix; `02_silver.py` already ran and C2 exists. Paste the final check output.
-- Stage 2 Databricks build verified: C2 exists and rows/revenue reconcile exactly. `02_silver_checks.py` passed uniqueness, reconciliation, schema, Monday, units and revenue checks; its `_jdf` explain step failed on Serverless. The notebook now uses SQL `EXPLAIN`; rerun it. CI `spark-tests` result still needs confirmation.
+- Stage 2 Databricks build verified: C2 exists, rows/revenue reconcile exactly, and `02_silver_checks.py` printed "All Silver checks passed." after the SQL `EXPLAIN` fix. CI `spark-tests` result still needs confirmation.
 - Install the `gitleaks` binary (Appendix C tool) on PATH so the pre-commit hook runs; Stage 0 was verified with the v8.29.1 Windows binary.
 - Default branch is `master`; rename to `main` before the Stage 12 Streamlit deploy if desired.
 - Optional: report the Bronze build + checks runtime so it can be recorded (no explicit Stage 1 budget).
@@ -166,7 +166,7 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks c
 ### Stage 2
 - Built: `pipeline/transforms.py::build_silver` (DataFrame API); `tests/test_silver.py` (27 `spark` tests); `tests/conftest.py` (CI-only Spark deselection with a hard failure under `WHYENGINE_REQUIRE_SPARK=1`); `requirements-spark.txt` (`pyspark==4.2.0`); `pipeline/notebooks/02_silver.py` and `02_silver_checks.py`; CI `spark-tests` job (Ubuntu, Temurin Java 17, 90% coverage on `pipeline.transforms`).
 - Tests: Spark tests written first. Local execution is impossible by D13 (no PySpark), so the CI Spark job is the red/green gate; local non-spark suite 24 passed, 27 Spark tests deselected with a clear message. Missing PySpark under `WHYENGINE_REQUIRE_SPARK=1` exits 4 (verified locally). First CI Spark run: 26 failed, 1 passed; all failures were fixture date strings passed to `DateType`. Fixtures now use `datetime.date`; assertions and Silver logic were not changed.
-- Verified: Databricks `02_silver.py` wrote C2. Rows in 5,038,655 -> out 4,799,528, dropped 239,127 (sale_date 136,377 + units 68,517 + revenue 34,233). Revenue in 10,749,597,658.46 -> out 10,548,824,331.04, dropped 200,773,327.42; both reconcile exactly. `02_silver_checks.py` passed uniqueness, reconciliation, schema, Monday, units and revenue checks. Its explain assertion used `silver._jdf`, which Databricks Serverless blocks; replaced with SQL `EXPLAIN SELECT * FROM silver_plan_view`. The 02_silver.py plan already showed `PhotonBroadcastHashJoin` on all three joins. Rerun checks pending; no Silver logic changed. CI `spark-tests` result still needs confirmation.
+- Verified: Databricks `02_silver.py` wrote C2. Rows in 5,038,655 -> out 4,799,528, dropped 239,127 (sale_date 136,377 + units 68,517 + revenue 34,233). Revenue in 10,749,597,658.46 -> out 10,548,824,331.04, dropped 200,773,327.42; both reconcile exactly. `02_silver_checks.py` passed uniqueness, reconciliation, schema, Monday, units and revenue checks. Its explain assertion used `silver._jdf`, which Databricks Serverless blocks; replaced with SQL `EXPLAIN SELECT * FROM silver_plan_view`. The 02_silver.py plan already showed `PhotonBroadcastHashJoin` on all three joins. Rerun passed: "All Silver checks passed." No Silver logic changed. CI `spark-tests` result still needs confirmation.
 - Gate checklist:
 ```
 Gate checklist for Stage 2
@@ -185,7 +185,7 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green (non-spark loca
 5. `build_silver(...)` returns `(silver, report)`; report reconciles drops and revenue.
 6. Rules: drop invalid date -> units -> revenue (one reason per row); missing attributes -> `UNKNOWN`; Monday `week_start`; `DECIMAL(18,2)`.
 7. Databricks `02_silver.py` already wrote C2; rows and revenue reconcile exactly.
-8. Rerun `02_silver_checks.py` after the SQL `EXPLAIN` fix; expect "All Silver checks passed."
+8. Databricks `02_silver_checks.py` passed: "All Silver checks passed."
 9. Measured: 5,038,655 in / 4,799,528 out / 239,127 dropped; revenue 10,749,597,658.46 / 10,548,824,331.04 / 200,773,327.42.
 10. Record the Silver runtime (budget <= 5 min); confirm CI `spark-tests` 27 passed + 90% coverage.
 11. CI `spark-tests` job runs Ubuntu + Temurin Java 17 and enforces 90% coverage on `pipeline.transforms`.
