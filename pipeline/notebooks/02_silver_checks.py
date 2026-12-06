@@ -124,8 +124,10 @@ print("OK schema, Monday weeks, positive units and non-negative revenue")
 # COMMAND ----------
 
 assert spark.table(TARGET).count() == output_rows, "written table row count differs"
-plan = silver._jdf.queryExecution().executedPlan().toString()
+silver.createOrReplaceTempView("silver_plan_view")
+plan = "\n".join(row[0] for row in spark.sql("EXPLAIN SELECT * FROM silver_plan_view").collect())
 assert "BroadcastHashJoin" in plan, "expected broadcast joins"
 print("Join plan (BroadcastHashJoin expected)")
-silver.explain()
+print(plan)
+spark.catalog.dropTempView("silver_plan_view")
 print("All Silver checks passed.")
