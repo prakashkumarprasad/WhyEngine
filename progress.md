@@ -15,7 +15,7 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 | Stage | Status | Commit | Verification command(s) |
 |---|---|---|---|
 | 0 | Done | stage 0: repo and tooling | `ruff check .`; `ruff format --check .`; `pytest -q` |
-| 1 | Code complete; Bronze run pending | stage 1: bronze | `pytest tests/test_sqlutil.py`; run `01_bronze.py` then `01_bronze_checks.py` in Databricks |
+| 1 | Done | stage 1: bronze | `pytest tests/test_sqlutil.py`; `01_bronze.py` + `01_bronze_checks.py` passed in `workspace.whyengine` |
 
 ## Contracts (authoritative; change only through a Decision)
 Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TPC-DS names; add function signatures as they are built.
@@ -74,15 +74,16 @@ Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TP
 | 1 | sale date range: store / web / catalog | 1998-01-02..2003-01-02 / same / 1998-01-01..2003-01-08 | record |
 | 1 | distinct categories / states | 10 / 51 | record |
 | 1 | `pytest tests/test_sqlutil.py` | 18 passed; coverage 100% | green; >= 90% |
-| 1 | Bronze build + checks runtime (Databricks) | pending human run | record |
+| 1 | Bronze row counts (store/web/catalog/item/date/address) | 2,879,789 / 718,931 / 1,439,935 / 18,000 / 73,049 / 50,000 (all match source) | equal to source |
+| 1 | Bronze checks | 6 tables OK; item/date/address keys unique | pass |
+| 1 | Bronze build + checks runtime (Databricks) | not captured (human output had no timing) | record |
 
 ## Open issues for the human
 - Push the repo and confirm GitHub Actions is green; enable Dependabot alerts and secret scanning.
 - Install PySpark 4.3.0 locally before Stage 2 if the Windows Spark tests must run there (CI covers Linux).
 - Install the `gitleaks` binary (Appendix C tool) on PATH so the pre-commit hook runs; Stage 0 was verified with the v8.29.1 Windows binary.
 - Default branch is `master`; rename to `main` before the Stage 12 Streamlit deploy if desired.
-- Stage 1 human run: run `01_bronze.py` and `01_bronze_checks.py` against `workspace.whyengine` and paste the output.
-- Confirm D6 (address keys) and the target catalog after the Bronze run; then record the Bronze row counts.
+- Optional: report the Bronze build + checks runtime so it can be recorded (no explicit Stage 1 budget).
 - A real-looking `LLM_API_KEY` exists in the gitignored `.env` (not committed). If that key was ever exposed outside your machine, rotate it.
 
 ## Stage entries
@@ -119,29 +120,30 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks c
 ### Stage 1
 - Built: `pipeline/sqlutil.py` + `tests/test_sqlutil.py`; `pipeline/notebooks/01_discovery.py`; `docs/discovery.md` (filled); `pipeline/notebooks/01_bronze.py`; `pipeline/notebooks/01_bronze_checks.py`. Targets `workspace.whyengine.bronze_*`.
 - Tests: red 1 collection error (module missing) -> green 18 passed; full suite 24 passed; coverage `pipeline/sqlutil.py` 100%. Notebook checks are human-run (no local Spark).
+- Verified 2026-12-06: `01_bronze.py` created all six tables in `workspace.whyengine`; `01_bronze_checks.py` passed with source-matching counts and unique item/date/address keys.
 - Gate checklist:
 ```
 Gate checklist for Stage 1
 CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps  [x] C5 ruff clean  [x] C6 module size  [x] C7 no magic numbers  [x] C8 errors/logging
 TEST : [x] T1 red then green (1 error -> 18 passed)  [x] T2 every edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 100% pipeline/sqlutil.py)  [x] T6 property tests (stages 5-6)  [x] T7 regressions  [x] T8 failure paths
 SEC  : [x] S1 secrets (committed tree clean; local .env is gitignored)  [x] S2 input validation  [x] S3 forbidden calls/paths  [x] S4 SQL identifiers  [x] S5 supply chain  [x] S6 untrusted text  [x] S7 least privilege  [x] S8 fail closed  [x] S9 integrity/atomic (N/A: no committed data files)  [x] S10 limits (N/A)  [x] S11 privacy (synthetic sample only)
-PERF : [x] P1 measured vs budget (source counts recorded; Bronze runtime pending)  [x] P2 Spark rules (column pruning; one count per table)  [x] P3 pandas rules (N/A)  [x] P4 algorithms (no row loops)  [x] P5 app rules (N/A)
+PERF : [x] P1 measured vs budget (source and Bronze counts match; runtime not captured)  [x] P2 Spark rules (column pruning; one count per table)  [x] P3 pandas rules (N/A)  [x] P4 algorithms (no row loops)  [x] P5 app rules (N/A)
 CTX  : [x] X1 read order  [x] X2 previous stage verified  [x] X3 no silent contract change  [x] X4 asked when unsure  [x] X5 handoff + commit  [x] X6 progress.md size
 Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged tree; local .env ignored)  [x] pip-audit clean
 ```
 - Handoff (max 15 lines):
-1. Stage 1 code complete; Bronze notebooks await a human Databricks run.
+1. Stage 1 complete: `safe_identifier` + Bronze verified in `workspace.whyengine`.
 2. Verified source: `samples.tpcds_sf1`, Spark 4.2.0; all six tables exist; Contracts updated.
 3. `pipeline/sqlutil.py::safe_identifier(name) -> str` rejects anything outside `^[A-Za-z_][A-Za-z0-9_]{0,62}$`.
 4. Run `.\.venv\Scripts\python.exe -m pytest tests/test_sqlutil.py -q` (18 passed, 100% coverage).
 5. Target is `workspace.whyengine`; both Bronze notebooks already use `CATALOG = "workspace"`.
-6. Run `pipeline/notebooks/01_bronze.py`, then `01_bronze_checks.py`; paste the output.
+6. Bronze was created and checks passed on 2026-12-06; re-run both after any change.
 7. Bronze targets: `bronze_store_sales`, `bronze_web_sales`, `bronze_catalog_sales`, `bronze_item`, `bronze_date_dim`, `bronze_customer_address`.
-8. Bronze row counts must equal the source counts recorded in Numbers.
+8. Bronze row counts equal the source counts recorded in Numbers (verified).
 9. Checks assert exact column lists and unique item/date/address keys.
 10. Revenue Decision D5 = extended sales price; units = quantity.
 11. Address Decision D6 = store `ss_addr_sk`, web `ws_bill_addr_sk`, catalog `cs_bill_addr_sk`.
 12. Nulls are heavy in the facts (store about 129k); Stage 2 drops null/negative quantity or revenue.
 13. The local `.env` is gitignored; gitleaks scans staged files, not it.
-14. Stage 2 needs C1 confirmed and builds `build_silver` with Spark tests.
-15. No Silver/Gold/engine code exists yet; do not start Stage 2.
+14. Stage 2 is next: build `build_silver` with Spark tests; C1 is confirmed.
+15. No Silver/Gold/engine code exists yet; do not start Stage 2 in this session.
