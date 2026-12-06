@@ -1,0 +1,4 @@
+# Runtime only: what Streamlit Community Cloud installs.
+streamlit==1.68.0
+pandas==3.1.2
+pyarrow==26.0.1

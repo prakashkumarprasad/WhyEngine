@@ -1,0 +1,11 @@
+# Development and CI only.
+-r requirements.txt
+pytest==9.2.0
+pytest-cov==7.1.0
+hypothesis==6.170.29
+ruff==0.17.6
+pip-audit==2.10.1
+pre-commit==4.7.0
+pyyaml==6.0.4
+pyspark==4.3.0
+openpyxl==3.1.5

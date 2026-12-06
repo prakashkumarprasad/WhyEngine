@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Local tooling directories are not committed."
+paths = [
+  '''(^|/)\.venv/.*''',
+  '''(^|/)\.git/.*''',
+]
