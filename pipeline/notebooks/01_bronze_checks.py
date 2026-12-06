@@ -12,7 +12,7 @@ SOURCE_CATALOG = "samples"
 SOURCE_SCHEMA = "tpcds_sf1"
 
 # Must match 01_bronze.py.
-CATALOG = "main"
+CATALOG = "workspace"
 SCHEMA = "whyengine"
 
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")

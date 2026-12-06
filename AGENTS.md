@@ -14,6 +14,7 @@ Project: WhyEngine explains why a weekly revenue KPI changed: detect unusual wee
 - Code: minimal and beginner-friendly. Plain names, short functions, no dead code, no speculative features, no dependency outside Appendix C without a Decision.
 - Never weaken, skip or delete a test to get green. Never change a contract or a recorded signature without a Decision entry.
 - Security: no secrets anywhere; validate all inputs; yaml.safe_load only; no eval/exec/pickle/shell=True; SQL identifiers allow-listed; untrusted text never rendered as HTML; atomic file writes; pinned dependencies.
+- Never open, read or print .env or any secret file. If a key is needed, ask the human.
 - Performance: measure against the budgets; vectorized pandas; Spark selects/filters early and broadcasts small dimensions; no collect()/toPandas() on large data.
 - If unsure, ask the human. Do not guess names, columns or limits.
 

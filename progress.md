@@ -7,7 +7,7 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 ## Environment (facts, not assumptions)
 - Python version / OS: 3.12.0 / Windows 11 (win32)
 - Spark version on Databricks (spark.version) / local PySpark: 4.2.0 (discovery) / PySpark 4.3.0 pinned in requirements-dev (local install deferred; not needed until Stage 2)
-- Databricks catalog and schema: source (read-only) `samples.tpcds_sf1`; target `<catalog>.whyengine`, default `main.whyengine` (edit `CATALOG` in the Bronze notebooks if `main` is not writable)
+- Databricks catalog.schema: `workspace.whyengine` (target, confirmed 2026-12-06); source (read-only) `samples.tpcds_sf1`
 - How pipeline code reaches Databricks (Git folder, or uploaded to workspace and added to sys.path): notebooks are self-contained (inline identifier check mirroring `pipeline/sqlutil.py`); no repo import required. Revisit if a Git folder is used later.
 - LLM provider and model (if used): pending Stage 9
 
@@ -55,6 +55,8 @@ Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TP
 | D8 | 1 | Bronze keeps only the five fact columns and two dimension columns; `channel` is added in Silver. | C1 allows only the columns Silver needs, with no `SELECT *`. | Keeping a channel literal or all source columns in Bronze. |
 | D9 | 1 | Bronze notebooks inline the `safe_identifier` regex instead of importing `pipeline/sqlutil.py`. | Databricks notebook execution may not have the repo on `sys.path`; the canonical, unit-tested function stays in `pipeline/sqlutil.py`. | `sys.path`/Git-folder import or `%run` a repo file. |
 | D10 | 1 | Discovery odd values: many fact nulls (store 128,951 date / 129,134 revenue; web 171 / 163; catalog 7,255 / 7,318) and a store sample row with NULL `ss_ext_sales_price` but non-null `ss_ext_list_price`/`ss_net_paid`. Negatives were not measured in discovery. | Record what was seen; Stage 2 drop rules remove null/negative quantity or revenue. | Assuming clean data. |
+| D11 | 1 | Target `CATALOG` is `workspace` and `SCHEMA` is `whyengine` in both Bronze notebooks (human-confirmed). | `SHOW CATALOGS` lists only samples, system and workspace, and `workspace` is the writable one. | Assuming `main` was writable. |
+| D12 | 1 | `AGENTS.md` gains a rule: never open, read or print `.env` or any secret file; ask the human if a key is needed. | Human instruction after the local `.env` was surfaced; prevents future accidental secret exposure. | Leaving `AGENTS.md` as the verbatim Appendix A text. |
 
 ## Numbers (measured vs budget)
 | Stage | Metric | Measured | Budget |
@@ -79,7 +81,7 @@ Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TP
 - Install PySpark 4.3.0 locally before Stage 2 if the Windows Spark tests must run there (CI covers Linux).
 - Install the `gitleaks` binary (Appendix C tool) on PATH so the pre-commit hook runs; Stage 0 was verified with the v8.29.1 Windows binary.
 - Default branch is `master`; rename to `main` before the Stage 12 Streamlit deploy if desired.
-- Stage 1 human run: if `main` is not writable, edit `CATALOG`/`SCHEMA` in both Bronze notebooks, then run `01_bronze.py` and `01_bronze_checks.py` and paste the output.
+- Stage 1 human run: run `01_bronze.py` and `01_bronze_checks.py` against `workspace.whyengine` and paste the output.
 - Confirm D6 (address keys) and the target catalog after the Bronze run; then record the Bronze row counts.
 - A real-looking `LLM_API_KEY` exists in the gitignored `.env` (not committed). If that key was ever exposed outside your machine, rotate it.
 
@@ -115,7 +117,7 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks c
 15. No engine/narrate/app logic exists yet.
 
 ### Stage 1
-- Built: `pipeline/sqlutil.py` + `tests/test_sqlutil.py`; `pipeline/notebooks/01_discovery.py`; `docs/discovery.md` (filled); `pipeline/notebooks/01_bronze.py`; `pipeline/notebooks/01_bronze_checks.py`. Targets `main.whyengine.bronze_*` by default; human may change `CATALOG`.
+- Built: `pipeline/sqlutil.py` + `tests/test_sqlutil.py`; `pipeline/notebooks/01_discovery.py`; `docs/discovery.md` (filled); `pipeline/notebooks/01_bronze.py`; `pipeline/notebooks/01_bronze_checks.py`. Targets `workspace.whyengine.bronze_*`.
 - Tests: red 1 collection error (module missing) -> green 18 passed; full suite 24 passed; coverage `pipeline/sqlutil.py` 100%. Notebook checks are human-run (no local Spark).
 - Gate checklist:
 ```
@@ -132,7 +134,7 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks c
 2. Verified source: `samples.tpcds_sf1`, Spark 4.2.0; all six tables exist; Contracts updated.
 3. `pipeline/sqlutil.py::safe_identifier(name) -> str` rejects anything outside `^[A-Za-z_][A-Za-z0-9_]{0,62}$`.
 4. Run `.\.venv\Scripts\python.exe -m pytest tests/test_sqlutil.py -q` (18 passed, 100% coverage).
-5. Set `CATALOG` (and `SCHEMA`) in both Bronze notebooks if `main.whyengine` is not writable.
+5. Target is `workspace.whyengine`; both Bronze notebooks already use `CATALOG = "workspace"`.
 6. Run `pipeline/notebooks/01_bronze.py`, then `01_bronze_checks.py`; paste the output.
 7. Bronze targets: `bronze_store_sales`, `bronze_web_sales`, `bronze_catalog_sales`, `bronze_item`, `bronze_date_dim`, `bronze_customer_address`.
 8. Bronze row counts must equal the source counts recorded in Numbers.
