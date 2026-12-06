@@ -34,7 +34,7 @@ EXPECTED_SCHEMA = [
     ("revenue", "decimal(18,2)"),
 ]
 
-VALID_DATE = (1, "2021-01-04")
+VALID_DATE = (1, date(2021, 1, 4))
 VALID_ITEM = (10, "Books")
 VALID_ADDRESS = (100, "TX")
 VALID_STORE_ROW = (1, 10, 100, 2, Decimal("20.00"))
@@ -232,7 +232,7 @@ def test_sunday_and_next_monday_fall_in_different_weeks(spark, build_silver_fn):
         spark,
         build_silver_fn,
         store=[(1, 10, 100, 1, Decimal("1.00")), (2, 10, 100, 1, Decimal("1.00"))],
-        dates=[(1, "2021-01-03"), (2, "2021-01-04")],
+        dates=[(1, date(2021, 1, 3)), (2, date(2021, 1, 4))],
         items=[VALID_ITEM],
         addresses=[VALID_ADDRESS],
     )
@@ -246,7 +246,7 @@ def test_year_boundary_dates_fall_in_same_week(spark, build_silver_fn):
         spark,
         build_silver_fn,
         store=[(1, 10, 100, 1, Decimal("1.00")), (2, 10, 100, 1, Decimal("1.00"))],
-        dates=[(1, "2020-12-31"), (2, "2021-01-01")],
+        dates=[(1, date(2020, 12, 31)), (2, date(2021, 1, 1))],
         items=[VALID_ITEM],
         addresses=[VALID_ADDRESS],
     )
@@ -258,7 +258,7 @@ def test_leap_day_week_starts_on_monday(spark, build_silver_fn):
         spark,
         build_silver_fn,
         store=[(1, 10, 100, 1, Decimal("1.00"))],
-        dates=[(1, "2020-02-29")],
+        dates=[(1, date(2020, 2, 29))],
         items=[VALID_ITEM],
         addresses=[VALID_ADDRESS],
     )

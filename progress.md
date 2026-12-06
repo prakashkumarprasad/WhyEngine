@@ -86,7 +86,8 @@ Stage 2 signature: `pipeline/transforms.py::build_silver(store_sales, web_sales,
 | 1 | Bronze build + checks runtime (Databricks) | not captured (human output had no timing) | record |
 | 2 | local `ruff format --check` / `ruff check` | 22 files formatted / 0 issues | clean |
 | 2 | local `pytest -m "not spark"` | 24 passed, 27 Spark tests deselected | non-spark green |
-| 2 | `tests/test_silver.py` Spark tests | 27 written; pending CI `spark-tests` (Java 17) | all pass |
+| 2 | `tests/test_silver.py` Spark tests | 27 written; CI rerun pending | all pass |
+| 2 | CI Spark first run | 26 failed, 1 passed (date-string fixtures vs `DateType`); fixtures fixed, assertions unchanged | all pass |
 | 2 | `pipeline/transforms.py` coverage | pending CI `--cov-fail-under=90` | >= 90% |
 | 2 | Silver rows in/out/dropped, revenue reconciliation, runtime (Databricks) | pending human run | record; exact reconciliation; <= 5 min |
 
@@ -164,7 +165,7 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks c
 
 ### Stage 2
 - Built: `pipeline/transforms.py::build_silver` (DataFrame API); `tests/test_silver.py` (27 `spark` tests); `tests/conftest.py` (CI-only Spark deselection with a hard failure under `WHYENGINE_REQUIRE_SPARK=1`); `requirements-spark.txt` (`pyspark==4.2.0`); `pipeline/notebooks/02_silver.py` and `02_silver_checks.py`; CI `spark-tests` job (Ubuntu, Temurin Java 17, 90% coverage on `pipeline.transforms`).
-- Tests: Spark tests written first. Local execution is impossible by D13 (no PySpark), so the CI Spark job is the red/green gate; local non-spark suite 24 passed, 27 Spark tests deselected with a clear message. Missing PySpark under `WHYENGINE_REQUIRE_SPARK=1` exits 4 (verified locally).
+- Tests: Spark tests written first. Local execution is impossible by D13 (no PySpark), so the CI Spark job is the red/green gate; local non-spark suite 24 passed, 27 Spark tests deselected with a clear message. Missing PySpark under `WHYENGINE_REQUIRE_SPARK=1` exits 4 (verified locally). First CI Spark run: 26 failed, 1 passed; all failures were fixture date strings passed to `DateType`. Fixtures now use `datetime.date`; assertions and Silver logic were not changed.
 - Verified: pending human Databricks run of both notebooks.
 - Gate checklist:
 ```
