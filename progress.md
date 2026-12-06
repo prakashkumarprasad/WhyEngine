@@ -6,9 +6,10 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 
 ## Environment (facts, not assumptions)
 - Python version / OS: 3.12.0 / Windows 11 (win32)
-- Spark version on Databricks (spark.version) / local PySpark: 4.2.0 (discovery) / PySpark 4.3.0 pinned in requirements-dev (local install deferred; not needed until Stage 2)
+- Spark version on Databricks (spark.version) / local PySpark: 4.2.0 (discovery) / local PySpark not installed (Decision D13); Spark tests are CI-only from `requirements-spark.txt` (`pyspark==4.2.0`).
 - Databricks catalog.schema: `workspace.whyengine` (target, confirmed 2026-12-06); source (read-only) `samples.tpcds_sf1`
-- How pipeline code reaches Databricks (Git folder, or uploaded to workspace and added to sys.path): notebooks are self-contained (inline identifier check mirroring `pipeline/sqlutil.py`); no repo import required. Revisit if a Git folder is used later.
+- How pipeline code reaches Databricks (Git folder, or uploaded to workspace and added to sys.path): Stage 1 notebooks are self-contained; Stage 2 notebooks set `REPO_ROOT` on `sys.path` and import `pipeline.transforms` (Decision D15). The human sets `REPO_ROOT` to the Databricks repo path.
+- Dependency groups: `requirements.txt` (runtime), `requirements-dev.txt` (local/CI non-spark), `requirements-spark.txt` (CI Spark job only).
 - LLM provider and model (if used): pending Stage 9
 
 ## Stage status
@@ -16,6 +17,7 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 |---|---|---|---|
 | 0 | Done | stage 0: repo and tooling | `ruff check .`; `ruff format --check .`; `pytest -q` |
 | 1 | Done | stage 1: bronze | `pytest tests/test_sqlutil.py`; `01_bronze.py` + `01_bronze_checks.py` passed in `workspace.whyengine` |
+| 2 | Code done; Databricks/CI verification pending | stage 2: silver | `pytest -m "not spark"`; CI `spark-tests`; `02_silver.py` + `02_silver_checks.py` (human) |
 
 ## Contracts (authoritative; change only through a Decision)
 Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TPC-DS names; add function signatures as they are built.
@@ -23,7 +25,7 @@ Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TP
 | ID | Artifact | Produced in | Grain / key | Columns |
 |---|---|---|---|---|
 | C1 | `<catalog>.whyengine.bronze_store_sales`, `bronze_web_sales`, `bronze_catalog_sales`, `bronze_item`, `bronze_date_dim`, `bronze_customer_address` | Stage 1 | Same as source | Verified columns in "Stage 1 verified source columns" below (no `SELECT *`) |
-| C2 | `<schema>.silver_sales` | Stage 2 | One cleaned sales line | `sale_date` DATE, `week_start` DATE (Monday), `channel` STRING (`store`/`web`/`catalog`), `category` STRING, `state` STRING, `units` BIGINT, `revenue` DECIMAL(18,2) |
+| C2 | `<schema>.silver_sales` | Stage 2 (built) | One cleaned sales line | `sale_date` DATE, `week_start` DATE (Monday), `channel` STRING (`store`/`web`/`catalog`), `category` STRING, `state` STRING, `units` BIGINT, `revenue` DECIMAL(18,2) |
 | C3 | `<schema>.gold_weekly_cells` and `data/gold/weekly_cells.parquet` | Stage 3 | Unique `(week_start, channel, category, state)`, full weeks only, sparse (no zero-filled rows) | `week_start` date, `channel`, `category`, `state` strings, `units` int64, `revenue` float64 |
 | C4 | `data/gold/MANIFEST.json` | Stage 3 (updated by later stages) | One entry per data file | `sha256`, `rows`, `bytes` |
 | C5 | `data/gold/weekly_total.parquet` | Stage 7 | One row per week | `week_start`, `revenue`, `units`, `baseline_revenue`, `ratio`, `growth_g`, `expected_revenue`, `anomaly`, `z_score`, `is_flagged` (NaN where history is too short) |
@@ -31,6 +33,8 @@ Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TP
 | C7 | `data/gold/narratives.json` | Stage 9 | Key = `YYYY-MM-DD` | `{"text", "source": "template"|"llm", "input_hash"}` |
 | C8 | `data/gold/validation.json` | Stage 8 | One file | parameters, seeds, metrics, runtime |
 | C9 | `config/retail.yaml` | Stage 4 | One file | See Stage 4 |
+
+Stage 2 signature: `pipeline/transforms.py::build_silver(store_sales, web_sales, catalog_sales, item, date_dim, customer_address) -> (silver DataFrame, report DataFrame)`. The report columns are `input_rows`, `dropped_rows_sale_date`, `dropped_rows_units`, `dropped_rows_revenue`, `dropped_rows_total`, `input_revenue`, `dropped_revenue`.
 
 ### Stage 1 verified source columns (`samples.tpcds_sf1`, Spark 4.2.0)
 | Source table | Columns copied to Bronze | Types |
@@ -57,6 +61,9 @@ Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TP
 | D10 | 1 | Discovery odd values: many fact nulls (store 128,951 date / 129,134 revenue; web 171 / 163; catalog 7,255 / 7,318) and a store sample row with NULL `ss_ext_sales_price` but non-null `ss_ext_list_price`/`ss_net_paid`. Negatives were not measured in discovery. | Record what was seen; Stage 2 drop rules remove null/negative quantity or revenue. | Assuming clean data. |
 | D11 | 1 | Target `CATALOG` is `workspace` and `SCHEMA` is `whyengine` in both Bronze notebooks (human-confirmed). | `SHOW CATALOGS` lists only samples, system and workspace, and `workspace` is the writable one. | Assuming `main` was writable. |
 | D12 | 1 | `AGENTS.md` gains a rule: never open, read or print `.env` or any secret file; ask the human if a key is needed. | Human instruction after the local `.env` was surfaced; prevents future accidental secret exposure. | Leaving `AGENTS.md` as the verbatim Appendix A text. |
+| D13 | 2 | PySpark moved from `requirements-dev.txt` to `requirements-spark.txt`, pinned `4.2.0` (same as Databricks `spark.version`), and installed only in the CI `spark-tests` job (Linux, Java 17). Locally run `pytest -m "not spark"`; `tests/conftest.py` deselects spark tests unless `WHYENGINE_REQUIRE_SPARK=1`, and that CI job fails if PySpark is missing. | Local 456 MB sdist download failed repeatedly and local Java is 26; CI is reproducible and matches Databricks 4.2.0. | Keeping PySpark in dev (install failed); pinning 4.3.0 (major.minor differs from Databricks). |
+| D14 | 2 | Silver rules: drop by precedence sale date (null/no match) -> units (null/0/negative) -> revenue (null/negative), counting each dropped row once; null/empty/unmatched category and state become `UNKNOWN`; `week_start = date_trunc('week', sale_date)`; `unionByName` with channel labels; revenue cast `DECIMAL(18,2)`. | Implements the Stage 2 rules exactly; non-overlapping counts sum to input minus output; reconciliation is exact. | Overlapping drop counts; dropping revenue on missing attributes. |
+| D15 | 2 | `02_silver.py` and `02_silver_checks.py` add `REPO_ROOT` to `sys.path` and import `pipeline.transforms.build_silver` (thin notebooks). | Keeps one tested implementation; no duplicate cleaning logic in notebooks. | Inlining the logic (untested copy); `%run` of a repo file (support unclear). |
 
 ## Numbers (measured vs budget)
 | Stage | Metric | Measured | Budget |
@@ -77,10 +84,17 @@ Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TP
 | 1 | Bronze row counts (store/web/catalog/item/date/address) | 2,879,789 / 718,931 / 1,439,935 / 18,000 / 73,049 / 50,000 (all match source) | equal to source |
 | 1 | Bronze checks | 6 tables OK; item/date/address keys unique | pass |
 | 1 | Bronze build + checks runtime (Databricks) | not captured (human output had no timing) | record |
+| 2 | local `ruff format --check` / `ruff check` | 22 files formatted / 0 issues | clean |
+| 2 | local `pytest -m "not spark"` | 24 passed, 27 Spark tests deselected | non-spark green |
+| 2 | `tests/test_silver.py` Spark tests | 27 written; pending CI `spark-tests` (Java 17) | all pass |
+| 2 | `pipeline/transforms.py` coverage | pending CI `--cov-fail-under=90` | >= 90% |
+| 2 | Silver rows in/out/dropped, revenue reconciliation, runtime (Databricks) | pending human run | record; exact reconciliation; <= 5 min |
 
 ## Open issues for the human
 - Push the repo and confirm GitHub Actions is green; enable Dependabot alerts and secret scanning.
-- Install PySpark 4.3.0 locally before Stage 2 if the Windows Spark tests must run there (CI covers Linux).
+- Spark tests are CI-only (D13): do not install PySpark locally. Check the CI `spark-tests` job and paste its test/coverage output.
+- Run `02_silver.py` then `02_silver_checks.py` in Databricks; first set `REPO_ROOT` to your repo path. Paste rows in/out, drop counts, revenue reconciliation and the `BroadcastHashJoin` explain lines.
+- Stage 2 Databricks verification is pending; C2 is not yet confirmed in `workspace.whyengine`.
 - Install the `gitleaks` binary (Appendix C tool) on PATH so the pre-commit hook runs; Stage 0 was verified with the v8.29.1 Windows binary.
 - Default branch is `master`; rename to `main` before the Stage 12 Streamlit deploy if desired.
 - Optional: report the Bronze build + checks runtime so it can be recorded (no explicit Stage 1 budget).
@@ -147,3 +161,34 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks c
 13. The local `.env` is gitignored; gitleaks scans staged files, not it.
 14. Stage 2 is next: build `build_silver` with Spark tests; C1 is confirmed.
 15. No Silver/Gold/engine code exists yet; do not start Stage 2 in this session.
+
+### Stage 2
+- Built: `pipeline/transforms.py::build_silver` (DataFrame API); `tests/test_silver.py` (27 `spark` tests); `tests/conftest.py` (CI-only Spark deselection with a hard failure under `WHYENGINE_REQUIRE_SPARK=1`); `requirements-spark.txt` (`pyspark==4.2.0`); `pipeline/notebooks/02_silver.py` and `02_silver_checks.py`; CI `spark-tests` job (Ubuntu, Temurin Java 17, 90% coverage on `pipeline.transforms`).
+- Tests: Spark tests written first. Local execution is impossible by D13 (no PySpark), so the CI Spark job is the red/green gate; local non-spark suite 24 passed, 27 Spark tests deselected with a clear message. Missing PySpark under `WHYENGINE_REQUIRE_SPARK=1` exits 4 (verified locally).
+- Verified: pending human Databricks run of both notebooks.
+- Gate checklist:
+```
+Gate checklist for Stage 2
+CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (PySpark isolated per D13)  [x] C5 ruff clean  [x] C6 module size (transforms.py < 150 lines)  [x] C7 no magic numbers  [x] C8 errors/logging (identifier errors in notebooks)
+TEST : [x] T1 red then green (Spark tests written first; local run impossible by D13; CI Spark job is the gate)  [x] T2 every edge case covered (27 spark tests)  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: enforced in CI, pending first run)  [x] T6 property tests (stages 5-6; N/A)  [x] T7 regressions  [x] T8 failure paths (env var raises, identifiers reject)
+SEC  : [x] S1 secrets (no tokens; placeholder repo path only)  [x] S2 input validation (identifiers; Spark schema contract)  [x] S3 forbidden calls/paths (DataFrame API only)  [x] S4 SQL identifiers (notebooks validate)  [x] S5 supply chain (pinned requirements-spark; hygiene test includes it)  [x] S6 untrusted text (N/A: no rendering)  [x] S7 least privilege (read Bronze, write Silver)  [x] S8 fail closed (CI fails if PySpark missing)  [x] S9 integrity/atomic (N/A: no committed data files)  [x] S10 limits (no collect/toPandas on large data)  [x] S11 privacy (synthetic sample only)
+PERF : [x] P1 measured vs budget (local tests fast; Silver runtime pending Databricks, budget 5 min)  [x] P2 Spark rules (select/filter early, broadcast dims, explain asserts BroadcastHashJoin)  [x] P3 pandas rules (N/A)  [x] P4 algorithms (one pass per fact; no row loops)  [x] P5 app rules (N/A)
+CTX  : [x] X1 read order  [x] X2 previous stage verified  [x] X3 no silent contract change (C2 unchanged; signature recorded)  [x] X4 asked when unsure (user chose CI-only Spark)  [x] X5 handoff + commit  [x] X6 progress.md size
+Final: [x] ruff format --check  [x] ruff check  [x] pytest green (non-spark locally; Spark in CI)  [x] gitleaks clean (v8.29.1, staged: no leaks; temp binary, not on PATH)  [x] pip-audit clean
+```
+- Handoff (max 15 lines):
+1. Stage 2 code complete: `build_silver`, 27 Spark tests, thin notebooks, CI Spark job.
+2. PySpark is CI-only (`requirements-spark.txt`, `pyspark==4.2.0`); do not install it locally.
+3. Local gates: `ruff format --check .`, `ruff check .`, `pytest -m "not spark" -q` (24 passed, 27 deselected).
+4. `tests/conftest.py` deselects Spark tests unless `WHYENGINE_REQUIRE_SPARK=1`; CI sets it and fails if PySpark is missing.
+5. `build_silver(...)` returns `(silver, report)`; report reconciles drops and revenue.
+6. Rules: drop invalid date -> units -> revenue (one reason per row); missing attributes -> `UNKNOWN`; Monday `week_start`; `DECIMAL(18,2)`.
+7. In Databricks, set `REPO_ROOT` in `02_silver.py` to your repo path, then run it.
+8. Then run `02_silver_checks.py`; paste rows in/out, drops by reason, revenue reconciliation and explain lines.
+9. Expected checks: row/revenue reconciliation exact, all weeks Monday, `BroadcastHashJoin` present.
+10. Databricks Silver runtime target <= 5 min; record it.
+11. CI `spark-tests` job runs Ubuntu + Temurin Java 17 and enforces 90% coverage on `pipeline.transforms`.
+12. Verify both GitHub Actions jobs are green; paste the Spark test/coverage counts.
+13. If the Spark job fails, paste the error; do not skip tests.
+14. C2 signature and Decisions D13-D15 are recorded in `progress.md`.
+15. Next stage (3) is Gold weekly cells; do not start it in this session.

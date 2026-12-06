@@ -41,7 +41,7 @@ def test_gitignore_contains_env():
 
 
 def test_requirements_are_exactly_pinned():
-    for name in ("requirements.txt", "requirements-dev.txt"):
+    for name in ("requirements.txt", "requirements-dev.txt", "requirements-spark.txt"):
         for line in _requirement_lines(name):
             if line.startswith("-r "):
                 assert line == "-r requirements.txt", f"unexpected include: {line}"
