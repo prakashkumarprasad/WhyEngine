@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from decimal import Decimal
 
 from pyspark.sql import DataFrame
@@ -6,6 +7,9 @@ from pyspark.sql.types import DateType, DecimalType, LongType
 
 UNKNOWN = "UNKNOWN"
 ZERO = Decimal("0.00")
+WEEK_DAYS = 7
+FULL_WEEK_DAYS = 6
+GOLD_COLUMNS = ("week_start", "channel", "category", "state", "units", "revenue")
 
 _FACT_COLUMNS = {
     "store": {
@@ -128,6 +132,55 @@ def build_silver(
         "dropped_revenue",
     )
     return silver, report
+
+
+def build_weekly_cells(silver: DataFrame) -> tuple[DataFrame, list[date]]:
+    """Aggregate Silver into full-week cells and list any missing full weeks."""
+    bounds = silver.agg(
+        F.min("sale_date").alias("min_date"),
+        F.max("sale_date").alias("max_date"),
+    ).first()
+    min_date, max_date = bounds["min_date"], bounds["max_date"]
+    if min_date is None:
+        return _aggregate_cells(silver), []
+
+    first_monday = _monday_on_or_after(min_date)
+    last_week_start = _monday_on_or_before(max_date - timedelta(days=FULL_WEEK_DAYS))
+    if last_week_start < first_monday:
+        return _aggregate_cells(silver.filter(F.lit(False))), []
+
+    kept = silver.filter(
+        (F.col("week_start") >= F.lit(first_monday))
+        & (F.date_add(F.col("week_start"), FULL_WEEK_DAYS) <= F.lit(max_date))
+    )
+    cells = _aggregate_cells(kept)
+    present = {row["week_start"] for row in cells.select("week_start").distinct().collect()}
+    missing = []
+    week = first_monday
+    while week <= last_week_start:
+        if week not in present:
+            missing.append(week)
+        week += timedelta(days=WEEK_DAYS)
+    return cells, missing
+
+
+def _aggregate_cells(silver: DataFrame) -> DataFrame:
+    return (
+        silver.groupBy("week_start", "channel", "category", "state")
+        .agg(
+            F.sum("units").cast(LongType()).alias("units"),
+            F.sum("revenue").cast(DecimalType(18, 2)).alias("revenue"),
+        )
+        .select(*GOLD_COLUMNS)
+    )
+
+
+def _monday_on_or_after(value: date) -> date:
+    return value + timedelta(days=(-value.weekday()) % WEEK_DAYS)
+
+
+def _monday_on_or_before(value: date) -> date:
+    return value - timedelta(days=value.weekday())
 
 
 def _prepare_fact(fact: DataFrame, channel: str) -> DataFrame:

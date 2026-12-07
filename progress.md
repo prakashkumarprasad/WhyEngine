@@ -6,7 +6,7 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 
 ## Environment (facts, not assumptions)
 - Python version / OS: 3.12.0 / Windows 11 (win32)
-- Spark version on Databricks (spark.version) / local PySpark: 4.2.0 (discovery) / local PySpark not installed (Decision D13); Spark tests are CI-only from `requirements-spark.txt` (`pyspark==4.2.0`).
+- Spark version on Databricks (spark.version) / local PySpark: 4.2.0 (discovery) / local `.venv` has PySpark 4.3.0 and Java 26 (not a declared dev dependency; Decision D21); CI remains authoritative with `requirements-spark.txt` (`pyspark==4.2.0`, Java 17).
 - Databricks catalog.schema: `workspace.whyengine` (target, confirmed 2026-12-06); source (read-only) `samples.tpcds_sf1`
 - How pipeline code reaches Databricks (Git folder, or uploaded to workspace and added to sys.path): Stage 1 notebooks are self-contained; Stage 2 notebooks set `REPO_ROOT` on `sys.path` and import `pipeline.transforms` (Decision D15). The human sets `REPO_ROOT` to the Databricks repo path.
 - Dependency groups: `requirements.txt` (runtime), `requirements-dev.txt` (local/CI non-spark), `requirements-spark.txt` (CI Spark job only).
@@ -17,7 +17,8 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 |---|---|---|---|
 | 0 | Done | stage 0: repo and tooling | `ruff check .`; `ruff format --check .`; `pytest -q` |
 | 1 | Done | stage 1: bronze | `pytest tests/test_sqlutil.py`; `01_bronze.py` + `01_bronze_checks.py` passed in `workspace.whyengine` |
-| 2 | Code done; Databricks/CI verification pending | stage 2: silver | `pytest -m "not spark"`; CI `spark-tests`; `02_silver.py` + `02_silver_checks.py` (human) |
+| 2 | Databricks verified; CI pending | stage 2: silver | `pytest -m "not spark"`; CI `spark-tests`; `02_silver.py` + `02_silver_checks.py` (human) |
+| 3 | Databricks verified; CI pending | stage 3: gold and manifest | `pytest -m "not spark"`; `pytest -m data`; CI `spark-tests`; `03_gold.py` + `03_export.py` (human) |
 
 ## Contracts (authoritative; change only through a Decision)
 Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TPC-DS names; add function signatures as they are built.
@@ -35,6 +36,8 @@ Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TP
 | C9 | `config/retail.yaml` | Stage 4 | One file | See Stage 4 |
 
 Stage 2 signature: `pipeline/transforms.py::build_silver(store_sales, web_sales, catalog_sales, item, date_dim, customer_address) -> (silver DataFrame, report DataFrame)`. The report columns are `input_rows`, `dropped_rows_sale_date`, `dropped_rows_units`, `dropped_rows_revenue`, `dropped_rows_total`, `input_revenue`, `dropped_revenue`.
+
+Stage 3 signatures: `pipeline/transforms.py::build_weekly_cells(silver) -> (cells DataFrame, missing_weeks list[date])`; `pipeline/export.py::to_export_frame(cells) -> pandas DataFrame`; `write_weekly_cells(frame, path) -> None`; `scripts/make_manifest.py::write_manifest(data_dir) -> Path`, `verify_manifest(data_dir) -> None`. The Spark table keeps `revenue` DECIMAL(18,2); `data/gold/weekly_cells.parquet` stores `week_start` date32, `units` int64, `revenue` float64 per C3. C4 is a JSON object keyed by filename with `sha256`, `rows`, `bytes`; at Stage 3 it covers `*.parquet` and ignores hidden files and itself.
 
 ### Stage 1 verified source columns (`samples.tpcds_sf1`, Spark 4.2.0)
 | Source table | Columns copied to Bronze | Types |
@@ -64,6 +67,12 @@ Stage 2 signature: `pipeline/transforms.py::build_silver(store_sales, web_sales,
 | D13 | 2 | PySpark moved from `requirements-dev.txt` to `requirements-spark.txt`, pinned `4.2.0` (same as Databricks `spark.version`), and installed only in the CI `spark-tests` job (Linux, Java 17). Locally run `pytest -m "not spark"`; `tests/conftest.py` deselects spark tests unless `WHYENGINE_REQUIRE_SPARK=1`, and that CI job fails if PySpark is missing. | Local 456 MB sdist download failed repeatedly and local Java is 26; CI is reproducible and matches Databricks 4.2.0. | Keeping PySpark in dev (install failed); pinning 4.3.0 (major.minor differs from Databricks). |
 | D14 | 2 | Silver rules: drop by precedence sale date (null/no match) -> units (null/0/negative) -> revenue (null/negative), counting each dropped row once; null/empty/unmatched category and state become `UNKNOWN`; `week_start = date_trunc('week', sale_date)`; `unionByName` with channel labels; revenue cast `DECIMAL(18,2)`. | Implements the Stage 2 rules exactly; non-overlapping counts sum to input minus output; reconciliation is exact. | Overlapping drop counts; dropping revenue on missing attributes. |
 | D15 | 2 | `02_silver.py` and `02_silver_checks.py` add `REPO_ROOT` to `sys.path` and import `pipeline.transforms.build_silver` (thin notebooks). | Keeps one tested implementation; no duplicate cleaning logic in notebooks. | Inlining the logic (untested copy); `%run` of a repo file (support unclear). |
+| D16 | 3 | Export checks `cells.count() < 1,000,000` before `toPandas()`, so the aggregated Gold frame is actioned twice (count then convert). | The guard must run before any driver-side conversion (S10); the frame is small (359,408 rows). | `len(toPandas())` (would load >=1M rows first); caching the frame (extra complexity). |
+| D17 | 3 | Databricks `toPandas()` attaches Spark `PlanMetrics` to `DataFrame.attrs`; pandas 3 serializes attrs into Parquet metadata and raises `TypeError`. Fix: clear `attrs` before writing; if `toPandas()` itself raises that `TypeError`, fall back to `collect()` + `pd.DataFrame`. | Reproduced exactly; keeps one pandas/Parquet write path and the row guard. | Writing Parquet with raw Spark (changes the planned export method); leaving attrs (the bad object still fails). |
+| D18 | 3 | `gold_weekly_cells` keeps `revenue` DECIMAL(18,2); `weekly_cells.parquet` casts to float64. | Matches the Stage 2 rule (cast to double only at export) and C3 for the committed Parquet. | Casting in the Spark table (would change the table type without need). |
+| D19 | 3 | `make_manifest.py` covers `*.parquet` only and ignores hidden files and `MANIFEST.json`; later stages adding `narratives.json`/`validation.json`/CSV must extend it. | Stage 3 has one Parquet; avoids inventing row semantics for non-tabular files now. | Guessing row counts for JSON/CSV at Stage 3. |
+| D20 | 3 | Export target is `/Volumes/workspace/whyengine/exports/weekly_cells.parquet`; the human creates `workspace.whyengine.exports`. The committed `data/gold/` copy is the integrity record in MANIFEST.json. | Direct pandas/pyarrow write to the Volume succeeded (3,614,971 bytes). | Writing a Spark part-file directory and renaming it; keeping only the Volume copy. |
+| D21 | 3 | The local `.venv` has PySpark 4.3.0 and Java 26; used ad hoc for the 13 Gold Spark tests. It is not in `requirements-dev.txt`; CI (PySpark 4.2.0, Java 17) remains the gate. | D13 still says do not install PySpark locally; the existing local copy enabled early validation but must not replace CI. | Declaring 4.3.0 as a dev pin (does not match Databricks); skipping the local run. |
 
 ## Numbers (measured vs budget)
 | Stage | Metric | Measured | Budget |
@@ -91,12 +100,27 @@ Stage 2 signature: `pipeline/transforms.py::build_silver(store_sales, web_sales,
 | 2 | `pipeline/transforms.py` coverage | pending CI `--cov-fail-under=90` | >= 90% |
 | 2 | Silver rows in/out/dropped, revenue reconciliation, runtime (Databricks) | rows 5,038,655 in / 4,799,528 out / 239,127 dropped; revenue 10,749,597,658.46 in / 10,548,824,331.04 out / 200,773,327.42 dropped; exact; runtime not captured | exact reconciliation; <= 5 min |
 | 2 | Databricks `02_silver_checks.py` | All Silver checks passed (uniqueness, reconciliation, schema, Monday, units, revenue, broadcast explain) | pass |
+| 3 | local `ruff format --check` / `ruff check` | 28 files formatted / 0 issues | clean |
+| 3 | local `pytest -m "not spark"` | 39 passed (incl. data test), 40 Spark tests deselected | non-spark green |
+| 3 | Stage 3 module coverage (`pipeline.export`, `scripts.make_manifest`) | 97.32% total (export 100%, manifest 96%) | >= 90% |
+| 3 | `tests/test_gold.py` Spark tests | 13 passed locally (PySpark 4.3.0/Java 26); CI 4.2.0 pending | all pass |
+| 3 | Gold cells (Databricks + local Parquet) | 359,408 rows | record |
+| 3 | Gold weeks: first / last / count | 1998-01-05 / 2002-12-30 / 261 | record |
+| 3 | distinct channels / categories / states | 3 / 11 / 52 | record |
+| 3 | missing full weeks (gap list) | 0 (empty) | record |
+| 3 | `weekly_cells.parquet` size | 3,614,971 bytes (3.615 MB) | <= 25 MB |
+| 3 | last 52 full weeks complete | yes (2002-01-07..2002-12-30) | Stage 8 needs this |
+| 3 | Gold build + export runtime (Databricks) | not captured | <= 2 min |
+| 3 | manifest check | rows/bytes/sha256 exact; sha256 `8683201d...96a59e8` | exact |
+| 3 | Gold totals (context) | units 242,107,780; revenue 10,535,474,187.34 | record |
 
 ## Open issues for the human
-- Push the repo and confirm GitHub Actions is green; enable Dependabot alerts and secret scanning.
-- Spark tests are CI-only (D13): do not install PySpark locally. Check the CI `spark-tests` job and paste its test/coverage output.
-- Stage 2 Databricks build verified: C2 exists, rows/revenue reconcile exactly, and `02_silver_checks.py` printed "All Silver checks passed." after the SQL `EXPLAIN` fix. CI `spark-tests` result still needs confirmation.
-- Install the `gitleaks` binary (Appendix C tool) on PATH so the pre-commit hook runs; Stage 0 was verified with the v8.29.1 Windows binary.
+- Push the repo and confirm both GitHub Actions jobs are green; enable Dependabot alerts and secret scanning.
+- CI `spark-tests` still needs confirmation: it now covers 40 Spark tests (27 Silver + 13 Gold) with PySpark 4.2.0/Java 17 and 90% coverage on `pipeline.transforms`. Paste the result.
+- Stage 2 and Stage 3 Databricks builds are verified: C2, C3, the Volume Parquet and the manifest all exist; rows and revenue reconcile.
+- Gold build + export runtime was not captured. Re-run `03_gold.py` and `03_export.py` once with timing if you want the <= 2 min budget recorded.
+- Local `.venv` has PySpark 4.3.0 + Java 26 (D21); it is not in `requirements-dev.txt`. Do not treat local Spark results as the CI gate.
+- Install the `gitleaks` binary on PATH so the pre-commit hook runs; Stage 3 used the v8.29.1 temp binary.
 - Default branch is `master`; rename to `main` before the Stage 12 Streamlit deploy if desired.
 - Optional: report the Bronze build + checks runtime so it can be recorded (no explicit Stage 1 budget).
 - A real-looking `LLM_API_KEY` exists in the gitignored `.env` (not committed). If that key was ever exposed outside your machine, rotate it.
@@ -193,3 +217,34 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green (non-spark loca
 13. If the Spark job fails, paste the error; do not skip tests.
 14. C2 signature and Decisions D13-D15 are recorded in `progress.md`.
 15. Next stage (3) is Gold weekly cells; do not start it in this session.
+
+### Stage 3
+- Built: `pipeline/transforms.py::build_weekly_cells` (full-week rule, sparse groupBy, missing-week list); `pipeline/export.py` (1,000,000 row guard, attrs/PlanMetrics fix + collect fallback, float64 revenue, one zstd Parquet); `pipeline/notebooks/03_gold.py` and `03_export.py`; `scripts/make_manifest.py` (sha256/rows/bytes, atomic write, verify); `tests/test_gold.py` (13 Spark + 5 plain + 1 data); `tests/test_manifest.py` (9 plain). Databricks wrote C3 and the Volume Parquet.
+- Tests: red plain 1 collection error + Spark 13 import errors -> green 39 non-spark (incl. data) + 13 Gold Spark locally; Stage 3 module coverage 97.32% (export 100%, manifest 96%). Regressions: Parquet `attrs`/PlanMetrics and `toPandas` PlanMetrics fallback.
+- Verified 2026-12-07: `03_gold.py` wrote `workspace.whyengine.gold_weekly_cells` with 359,408 rows / 261 weeks / 3-11-52 dimensions / 0 missing weeks; `03_export.py` wrote 3,614,971 bytes; the downloaded file matches the manifest exactly.
+- Gate checklist:
+```
+Gate checklist for Stage 3
+CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (pandas/pyarrow only)  [x] C5 ruff clean  [x] C6 module size (export.py 52, make_manifest.py 90)  [x] C7 no magic numbers  [x] C8 errors/logging (row guard, manifest, identifier errors)
+TEST : [x] T1 red then green (plain 1 error -> 39 passed; Spark 13 errors -> 13 passed locally)  [x] T2 every listed edge case covered (Spark 13 + plain 15)  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 97.32% on export + manifest; CI enforces transforms)  [x] T6 property tests (stages 5-6; N/A)  [x] T7 regressions (attrs/PlanMetrics, toPandas fallback)  [x] T8 failure paths (row guard, manifest missing/size/rows/hash, non-PlanMetrics TypeError)
+SEC  : [x] S1 secrets  [x] S2 input validation (manifest rows/bytes/hash; row guard; identifiers)  [x] S3 forbidden calls/paths (no eval/exec; paths from script/repo)  [x] S4 SQL identifiers (notebooks validate)  [x] S5 supply chain (pinned; pip-audit clean)  [x] S6 untrusted text (N/A: no rendering)  [x] S7 least privilege (read Silver, write Gold/Volume)  [x] S8 fail closed (export aborts >= 1M; verify raises)  [x] S9 integrity/atomic (MANIFEST + atomic write; committed Parquet hashed)  [x] S10 limits (toPandas only after < 1M guard)  [x] S11 privacy (synthetic sample only)
+PERF : [x] P1 measured vs budget (359,408 rows; 3.615 MB <= 25 MB; runtime not captured, budget <= 2 min)  [x] P2 Spark rules (one groupBy; aggregated frame; count guard before toPandas)  [x] P3 pandas rules (vectorized dtype casts; one write)  [x] P4 algorithms (linear 261-week gap scan)  [x] P5 app rules (N/A)
+CTX  : [x] X1 read order  [x] X2 previous stage verified  [x] X3 no silent contract change (C3/C4 unchanged; type note added)  [x] X4 asked when unsure (Databricks errors/tracebacks)  [x] X5 handoff + commit  [x] X6 progress.md size
+Final: [x] ruff format --check  [x] ruff check  [x] pytest green (non-spark + data locally; Gold Spark local; CI pending)  [x] gitleaks clean (staged tree; temp v8.29.1 binary)  [x] pip-audit clean
+```
+- Handoff (max 15 lines):
+1. Stage 3 complete: Gold weekly cells, committed Parquet and manifest.
+2. `build_weekly_cells(silver) -> (cells, missing_weeks)` keeps full weeks only, sparse, one `groupBy`.
+3. `to_export_frame`/`write_weekly_cells` guard < 1,000,000 rows, cast revenue to float64, write one zstd Parquet.
+4. Databricks wrote `workspace.whyengine.gold_weekly_cells` and `/Volumes/workspace/whyengine/exports/weekly_cells.parquet`.
+5. Gold: 359,408 rows, 261 weeks, 1998-01-05..2002-12-30, 3/11/52, 0 gaps.
+6. Parquet: 3,614,971 bytes (3.615 MB), sha256 `8683201d...96a59e8`; manifest matches.
+7. Last 52 full weeks complete (2002-01-07..2002-12-30); Stage 8 can use it.
+8. Local: `pytest -m "not spark"` 39 passed (incl. data), 40 Spark deselected; Gold Spark 13 passed locally.
+9. CI is authoritative: 40 Spark tests on 4.2.0/Java 17 with 90% coverage on `pipeline.transforms`; confirm green.
+10. `python scripts/make_manifest.py` regenerates `data/gold/MANIFEST.json` atomically; `pytest -m data` verifies it.
+11. Databricks `toPandas` PlanMetrics: attrs cleared before Parquet; `toPandas` TypeError falls back to `collect()`.
+12. Spark table `revenue` stays DECIMAL(18,2); the Parquet is float64 per C3.
+13. Export Volume is `workspace.whyengine.exports`; direct write succeeded.
+14. Runtime not captured; re-run 03_gold/03_export with timing if you want the <= 2 min budget recorded.
+15. Next stage is Stage 4 (config/loader/detect); do not start it in this session.
