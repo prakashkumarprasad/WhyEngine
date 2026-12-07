@@ -1,0 +1,18 @@
+# WhyEngine retail config: Stage 4 defaults (PLAN.md Section "Stage 4").
+data_path: data/gold/weekly_cells.parquet
+time_column: week_start
+dimensions:
+  - channel
+  - category
+  - state
+value_column: revenue
+quantity_column: units
+baseline_lag_weeks: 52
+history_weeks: 26
+z_threshold: 3.5
+min_pct_change: 0.03
+max_depth: 3
+min_slice_share: 0.001
+prune_ratio: 0.9
+top_k: 3
+top_n_pre_prune: 50

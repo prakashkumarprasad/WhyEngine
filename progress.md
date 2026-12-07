@@ -19,6 +19,7 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 | 1 | Done | stage 1: bronze | `pytest tests/test_sqlutil.py`; `01_bronze.py` + `01_bronze_checks.py` passed in `workspace.whyengine` |
 | 2 | Databricks verified; CI pending | stage 2: silver | `pytest -m "not spark"`; CI `spark-tests`; `02_silver.py` + `02_silver_checks.py` (human) |
 | 3 | Databricks verified; CI pending | stage 3: gold and manifest | `pytest -m "not spark"`; `pytest -m data`; CI `spark-tests`; `03_gold.py` + `03_export.py` (human) |
+| 4 | Done (local; CI pending) | stage 4: config loader detect | `pytest tests/test_config.py tests/test_loader.py tests/test_detect.py`; `pytest -m "not spark"`; `pytest -m data` |
 
 ## Contracts (authoritative; change only through a Decision)
 Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TPC-DS names; add function signatures as they are built.
@@ -38,6 +39,8 @@ Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TP
 Stage 2 signature: `pipeline/transforms.py::build_silver(store_sales, web_sales, catalog_sales, item, date_dim, customer_address) -> (silver DataFrame, report DataFrame)`. The report columns are `input_rows`, `dropped_rows_sale_date`, `dropped_rows_units`, `dropped_rows_revenue`, `dropped_rows_total`, `input_revenue`, `dropped_revenue`.
 
 Stage 3 signatures: `pipeline/transforms.py::build_weekly_cells(silver) -> (cells DataFrame, missing_weeks list[date])`; `pipeline/export.py::to_export_frame(cells) -> pandas DataFrame`; `write_weekly_cells(frame, path) -> None`; `scripts/make_manifest.py::write_manifest(data_dir) -> Path`, `verify_manifest(data_dir) -> None`. The Spark table keeps `revenue` DECIMAL(18,2); `data/gold/weekly_cells.parquet` stores `week_start` date32, `units` int64, `revenue` float64 per C3. C4 is a JSON object keyed by filename with `sha256`, `rows`, `bytes`; at Stage 3 it covers `*.parquet` and ignores hidden files and itself.
+
+Stage 4 signatures: `engine/config.py::load_config(path) -> Config` (frozen dataclass: `data_path: Path`, `time_column: str`, `dimensions: tuple[str, ...]`, `value_column: str`, `quantity_column: str`, `baseline_lag_weeks: int`, `history_weeks: int`, `z_threshold: float`, `min_pct_change: float`, `max_depth: int`, `min_slice_share: float`, `prune_ratio: float`, `top_k: int`, `top_n_pre_prune: int`; `Config.data_file() -> Path`); `engine/loader.py::load_cells(config) -> pandas.DataFrame`; `engine/detect.py::weekly_totals(cells, config) -> pandas.DataFrame`, `add_expected(totals, config) -> pandas.DataFrame`. `add_expected` adds `baseline_revenue`, `ratio`, `growth_g`, `expected_revenue`, `anomaly`, `z_score` (NaN where history is too short) and `is_flagged` (False where not evaluated). C9 `config/retail.yaml` holds the Stage 4 default values.
 
 ### Stage 1 verified source columns (`samples.tpcds_sf1`, Spark 4.2.0)
 | Source table | Columns copied to Bronze | Types |
@@ -73,6 +76,7 @@ Stage 3 signatures: `pipeline/transforms.py::build_weekly_cells(silver) -> (cell
 | D19 | 3 | `make_manifest.py` covers `*.parquet` only and ignores hidden files and `MANIFEST.json`; later stages adding `narratives.json`/`validation.json`/CSV must extend it. | Stage 3 has one Parquet; avoids inventing row semantics for non-tabular files now. | Guessing row counts for JSON/CSV at Stage 3. |
 | D20 | 3 | Export target is `/Volumes/workspace/whyengine/exports/weekly_cells.parquet`; the human creates `workspace.whyengine.exports`. The committed `data/gold/` copy is the integrity record in MANIFEST.json. | Direct pandas/pyarrow write to the Volume succeeded (3,614,971 bytes). | Writing a Spark part-file directory and renaming it; keeping only the Volume copy. |
 | D21 | 3 | The local `.venv` has PySpark 4.3.0 and Java 26; used ad hoc for the 13 Gold Spark tests. It is not in `requirements-dev.txt`; CI (PySpark 4.2.0, Java 17) remains the gate. | D13 still says do not install PySpark locally; the existing local copy enabled early validation but must not replace CI. | Declaring 4.3.0 as a dev pin (does not match Databricks); skipping the local run. |
+| D22 | 4 | Rolling median and MAD use `Series.rolling(window, min_periods).apply(raw=True)` over at most 104 weekly ratios; this is the only row-wise-style call, explicitly allowed by Stage 4. | Exact median and median-absolute-deviation per window need a per-window computation; it is cheap here (261 windows, detection 0.015 s) and keeps the Section 4 math exact. | Fully vectorized approximations (would change the definition); changing the weekly grain. |
 
 ## Numbers (measured vs budget)
 | Stage | Metric | Measured | Budget |
@@ -113,6 +117,12 @@ Stage 3 signatures: `pipeline/transforms.py::build_weekly_cells(silver) -> (cell
 | 3 | Gold build + export runtime (Databricks) | not captured | <= 2 min |
 | 3 | manifest check | rows/bytes/sha256 exact; sha256 `8683201d...96a59e8` | exact |
 | 3 | Gold totals (context) | units 242,107,780; revenue 10,535,474,187.34 | record |
+| 4 | local `ruff format --check` / `ruff check` | 34 files formatted / 0 issues | clean |
+| 4 | local `pytest -m "not spark"` | 123 passed, 1 skipped (symlink unavailable on Windows), 40 Spark deselected | non-spark green |
+| 4 | Stage 4 coverage (`engine.config`, `engine.loader`, `engine.detect`) | 99.25% total (config 98%, loader 100%, detect 100%; symlink branch pending Linux CI) | >= 90% |
+| 4 | Real file: rows / weeks total | 359,408 / 261 | record |
+| 4 | Weeks evaluated / flagged (share) | 196 / 6 (3.06%) | <= 10% flagged |
+| 4 | Load runtime / detection runtime | 0.156 s / 0.015 s | detection <= 0.5 s |
 
 ## Open issues for the human
 - Push the repo and confirm both GitHub Actions jobs are green; enable Dependabot alerts and secret scanning.
@@ -248,3 +258,34 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green (non-spark + da
 13. Export Volume is `workspace.whyengine.exports`; direct write succeeded.
 14. Runtime not captured; re-run 03_gold/03_export with timing if you want the <= 2 min budget recorded.
 15. Next stage is Stage 4 (config/loader/detect); do not start it in this session.
+
+### Stage 4
+- Built: `config/retail.yaml` (Stage 4 defaults); `engine/config.py` (`load_config`, frozen `Config`, `Config.data_file`); `engine/loader.py` (`load_cells` with manifest hash/size/rows check, validation, dtype conversion); `engine/detect.py` (`weekly_totals`, `add_expected`); `tests/test_config.py`, `tests/test_loader.py`, `tests/test_detect.py`.
+- Tests: red 3 collection errors (modules missing) -> green 84 passed, 1 skipped in the three files (symlink test is Windows-limited); full non-spark suite 123 passed, 1 skipped, 40 Spark deselected. Coverage on the three modules 99.25% branch (config 98%, loader 100%, detect 100%).
+- Verified 2026-12-07 on the real file: 359,408 rows / 261 weeks; 196 weeks evaluated; 6 flagged (3.06%, below the 10% stop); detection 0.015 s (budget 0.5 s), load 0.156 s. Flagged weeks: 2000-02-28, 2000-03-13, 2001-01-01, 2001-02-26, 2001-07-30, 2001-12-31 (synthetic noise, mixed signs).
+- Gate checklist:
+```
+Gate checklist for Stage 4
+CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (pandas/pyarrow/pyyaml; reuses pipeline.sqlutil)  [x] C5 ruff clean  [x] C6 module size (config 155 lines incl. constants, loader 86, detect 68)  [x] C7 no magic numbers (named constants)  [x] C8 errors/logging (ValueError/FileNotFoundError with clear messages)
+TEST : [x] T1 red then green (3 collection errors -> 84 passed, 1 skipped)  [x] T2 every listed edge case covered (config, loader, detect)  [x] T3 deterministic/fast (2.4 s)  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 99.25% branch)  [x] T6 property tests (stages 5-6; N/A)  [x] T7 regressions  [x] T8 failure paths (invalid config/data/manifest)
+SEC  : [x] S1 secrets  [x] S2 input validation (config keys/types/ranges, file, manifest, columns)  [x] S3 forbidden calls/paths (yaml.safe_load; path confinement incl. symlinks; no eval)  [x] S4 SQL identifiers (config identifiers via safe_identifier)  [x] S5 supply chain (existing pins; no new deps)  [x] S6 untrusted text (N/A: no rendering)  [x] S7 least privilege (read-only loader)  [x] S8 fail closed (raises on any invalid input)  [x] S9 integrity/atomic (manifest sha256/rows/bytes verified on load)  [x] S10 limits (64 KB config; < 1,000,000 rows)  [x] S11 privacy (synthetic sample only)
+PERF : [x] P1 measured vs budget (detection 0.015 s <= 0.5 s; numbers recorded)  [x] P2 Spark rules (N/A: no Spark)  [x] P3 pandas rules (vectorized; category dims; float64 money; one rolling per window)  [x] P4 algorithms (one groupby; O(weeks) rolling)  [x] P5 app rules (N/A)
+CTX  : [x] X1 read order  [x] X2 previous stage verified (39 non-spark + 1 data)  [x] X3 no silent contract change (C9 filled; signatures recorded)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size
+Final: [x] ruff format --check  [x] ruff check  [x] pytest green (non-spark; Spark in CI)  [x] gitleaks clean (staged tree, v8.29.1)  [x] pip-audit clean (no new deps)
+```
+- Handoff (max 15 lines):
+1. Stage 4 complete: `config/retail.yaml`, `engine/config.py`, `engine/loader.py`, `engine/detect.py` + tests.
+2. `load_config(path) -> Config` is frozen; validates all 14 keys, types, ranges, identifiers, `.parquet` path confinement and the 64 KB limit; unknown/missing keys rejected.
+3. `Config.data_file() -> Path` resolves `data_path` inside the repo.
+4. `load_cells(config) -> DataFrame` verifies the manifest (sha256/rows/bytes), enforces < 1,000,000 rows, rejects nulls, negatives, non-positive units, duplicates, non-Monday dates and empty dimensions, then converts date32 to `datetime64` and dimensions to `category`.
+5. `weekly_totals(cells, config) -> DataFrame` sums to one row per week and reindexes to a complete 7-day range (missing weeks NaN).
+6. `add_expected(totals, config) -> DataFrame` follows Section 4 exactly: baseline by date shift, ratio, median growth `g` (needs >= history_weeks/2), expected, anomaly, modified z-score and the two-condition flag.
+7. Output adds `baseline_revenue`, `ratio`, `growth_g`, `expected_revenue`, `anomaly`, `z_score`, `is_flagged` (NaN where history is too short; flag False).
+8. Real data: 359,408 rows / 261 weeks; 196 evaluated; 6 flagged (3.06%); detection 0.015 s, load 0.156 s.
+9. Flagged weeks: 2000-02-28, 2000-03-13, 2001-01-01, 2001-02-26, 2001-07-30, 2001-12-31 (mixed signs).
+10. Decision D22 records the allowed `rolling(...).apply(raw=True)` median/MAD exception.
+11. Local gates: `ruff format --check .`, `ruff check .`, `pytest -m "not spark" -q` (123 passed, 1 skipped); Stage 4 coverage 99.25%.
+12. The symlink-escape test is skipped only on Windows; Linux CI covers it.
+13. Run `pytest tests/test_config.py tests/test_loader.py tests/test_detect.py --cov=engine.config --cov=engine.loader --cov=engine.detect --cov-branch`.
+14. Spark tests remain CI-only; no Spark code was added.
+15. Next stage is Stage 5 (PVM); do not start it in this session.
