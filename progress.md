@@ -20,6 +20,7 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 | 2 | Databricks verified; CI pending | stage 2: silver | `pytest -m "not spark"`; CI `spark-tests`; `02_silver.py` + `02_silver_checks.py` (human) |
 | 3 | Databricks verified; CI pending | stage 3: gold and manifest | `pytest -m "not spark"`; `pytest -m data`; CI `spark-tests`; `03_gold.py` + `03_export.py` (human) |
 | 4 | Done (local; CI pending) | stage 4: config loader detect | `pytest tests/test_config.py tests/test_loader.py tests/test_detect.py`; `pytest -m "not spark"`; `pytest -m data` |
+| 5 | Done (local) | stage 5: pvm | `pytest tests/test_pvm.py`; `pytest -m "not spark"`; `pytest -m data` |
 
 ## Contracts (authoritative; change only through a Decision)
 Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TPC-DS names; add function signatures as they are built.
@@ -41,6 +42,8 @@ Stage 2 signature: `pipeline/transforms.py::build_silver(store_sales, web_sales,
 Stage 3 signatures: `pipeline/transforms.py::build_weekly_cells(silver) -> (cells DataFrame, missing_weeks list[date])`; `pipeline/export.py::to_export_frame(cells) -> pandas DataFrame`; `write_weekly_cells(frame, path) -> None`; `scripts/make_manifest.py::write_manifest(data_dir) -> Path`, `verify_manifest(data_dir) -> None`. The Spark table keeps `revenue` DECIMAL(18,2); `data/gold/weekly_cells.parquet` stores `week_start` date32, `units` int64, `revenue` float64 per C3. C4 is a JSON object keyed by filename with `sha256`, `rows`, `bytes`; at Stage 3 it covers `*.parquet` and ignores hidden files and itself.
 
 Stage 4 signatures: `engine/config.py::load_config(path) -> Config` (frozen dataclass: `data_path: Path`, `time_column: str`, `dimensions: tuple[str, ...]`, `value_column: str`, `quantity_column: str`, `baseline_lag_weeks: int`, `history_weeks: int`, `z_threshold: float`, `min_pct_change: float`, `max_depth: int`, `min_slice_share: float`, `prune_ratio: float`, `top_k: int`, `top_n_pre_prune: int`; `Config.data_file() -> Path`); `engine/loader.py::load_cells(config) -> pandas.DataFrame`; `engine/detect.py::weekly_totals(cells, config) -> pandas.DataFrame`, `add_expected(totals, config) -> pandas.DataFrame`. `add_expected` adds `baseline_revenue`, `ratio`, `growth_g`, `expected_revenue`, `anomaly`, `z_score` (NaN where history is too short) and `is_flagged` (False where not evaluated). C9 `config/retail.yaml` holds the Stage 4 default values.
+
+Stage 5 signatures: `engine/pvm.py::align_week(cells, week, g, config) -> pandas.DataFrame` (columns: dimensions + `expected_units`, `expected_revenue`, `actual_units`, `actual_revenue`; baseline = `week - 7*baseline_lag_weeks` days, expected = baseline * g, outer join, missing = 0, sorted by dimensions); `decompose(aligned) -> pandas.DataFrame` (adds `price`, `volume`, `mix`, `new_lost` per cell; sum of the four == sum(actual_revenue - expected_revenue)).
 
 ### Stage 1 verified source columns (`samples.tpcds_sf1`, Spark 4.2.0)
 | Source table | Columns copied to Bronze | Types |
@@ -77,6 +80,7 @@ Stage 4 signatures: `engine/config.py::load_config(path) -> Config` (frozen data
 | D20 | 3 | Export target is `/Volumes/workspace/whyengine/exports/weekly_cells.parquet`; the human creates `workspace.whyengine.exports`. The committed `data/gold/` copy is the integrity record in MANIFEST.json. | Direct pandas/pyarrow write to the Volume succeeded (3,614,971 bytes). | Writing a Spark part-file directory and renaming it; keeping only the Volume copy. |
 | D21 | 3 | The local `.venv` has PySpark 4.3.0 and Java 26; used ad hoc for the 13 Gold Spark tests. It is not in `requirements-dev.txt`; CI (PySpark 4.2.0, Java 17) remains the gate. | D13 still says do not install PySpark locally; the existing local copy enabled early validation but must not replace CI. | Declaring 4.3.0 as a dev pin (does not match Databricks); skipping the local run. |
 | D22 | 4 | Rolling median and MAD use `Series.rolling(window, min_periods).apply(raw=True)` over at most 104 weekly ratios; this is the only row-wise-style call, explicitly allowed by Stage 4. | Exact median and median-absolute-deviation per window need a per-window computation; it is cheap here (261 windows, detection 0.015 s) and keeps the Section 4 math exact. | Fully vectorized approximations (would change the definition); changing the weekly grain. |
+| D23 | 5 | In `decompose`, non-continuing cells are classified by a zero unit side: `expected_units == 0` is new (`+actual_revenue`), `actual_units == 0` is lost (`-expected_revenue`); `align_week` validates only the actual and baseline weeks it uses, not all 359k cells. | Makes the identity exact for `g=0` and for cells filled by the outer join, and keeps one-week runtime at 0.0115 s. Validating all rows every call was unnecessary because `load_cells` already validates the file. | Classifying by row existence after the outer join (ambiguous and breaks `g=0`); validating the full frame per call (slower, no extra safety). |
 
 ## Numbers (measured vs budget)
 | Stage | Metric | Measured | Budget |
@@ -123,6 +127,13 @@ Stage 4 signatures: `engine/config.py::load_config(path) -> Config` (frozen data
 | 4 | Real file: rows / weeks total | 359,408 / 261 | record |
 | 4 | Weeks evaluated / flagged (share) | 196 / 6 (3.06%) | <= 10% flagged |
 | 4 | Load runtime / detection runtime | 0.156 s / 0.015 s | detection <= 0.5 s |
+| 5 | local `ruff format --check` / `ruff check` | 36 files formatted / 0 issues | clean |
+| 5 | local `pytest tests/test_pvm.py` | 32 passed; identity property 200 hypothesis examples | all pass |
+| 5 | Stage 5 coverage (`engine.pvm`) | 100% branch (96 statements, 22 branches) | >= 90% |
+| 5 | local `pytest -m "not spark"` | 155 passed, 1 skipped, 40 Spark deselected | non-spark green |
+| 5 | local `pytest -m data` | 2 passed | manifest intact |
+| 5 | `align_week` + `decompose`, one flagged week (2000-02-28, g=0.978675, 1,434 cells) | best 0.0115 s (5 runs 0.0115-0.0129 s) | <= 0.05 s |
+| 5 | identity on real week: sum of effects vs excess | equal: 4,476,205.69 | exact |
 
 ## Open issues for the human
 - Push the repo and confirm both GitHub Actions jobs are green; enable Dependabot alerts and secret scanning.
@@ -136,66 +147,17 @@ Stage 4 signatures: `engine/config.py::load_config(path) -> Config` (frozen data
 - A real-looking `LLM_API_KEY` exists in the gitignored `.env` (not committed). If that key was ever exposed outside your machine, rotate it.
 
 ## Stage entries
-### Stage 0
-- Built: Section 5 skeleton; `AGENTS.md`; `progress.md`; `pyproject.toml` (ruff, pytest markers, coverage); pinned `requirements.txt` and `requirements-dev.txt`; `.gitignore`; `.env.example`; `.streamlit/config.toml`; `.pre-commit-config.yaml` + `.gitleaks.toml`; `.github/workflows/ci.yml`; `.github/dependabot.yml`; `tests/test_repo_hygiene.py`; minimal `README.md`. No data or engine code.
-- Tests: red 4 failed / 2 passed -> green 6 passed; coverage N/A (no stage modules yet; hygiene tests only).
-- Gate checklist:
-```
-Gate checklist for Stage 0
-CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps  [x] C5 ruff clean  [x] C6 module size  [x] C7 no magic numbers  [x] C8 errors/logging
-TEST : [x] T1 red then green (counts recorded)  [x] T2 every edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: N/A - no stage modules)  [x] T6 property tests (stages 5-6)  [x] T7 regressions  [x] T8 failure paths
-SEC  : [x] S1 secrets  [x] S2 input validation  [x] S3 forbidden calls/paths  [x] S4 SQL identifiers  [x] S5 supply chain  [x] S6 untrusted text  [x] S7 least privilege  [x] S8 fail closed  [x] S9 integrity/atomic  [x] S10 limits  [x] S11 privacy   (N/A where no code exists yet)
-PERF : [x] P1 measured vs budget (numbers in progress.md)  [x] P2 Spark rules  [x] P3 pandas rules  [x] P4 algorithms  [x] P5 app rules
-CTX  : [x] X1 read order  [x] X2 previous stage verified  [x] X3 no silent contract change  [x] X4 asked when unsure  [x] X5 handoff + commit  [x] X6 progress.md size
-Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (v8.29.1 binary, working tree: no leaks; hook needs binary on PATH)  [x] pip-audit clean
-```
-- Handoff (max 15 lines):
-1. Stage 0 complete: skeleton, tooling, CI, memory files; no data/engine code.
-2. Recreate the env: `python -m venv .venv`, then `.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`.
-3. Gates: `.\.venv\Scripts\python.exe -m ruff check .`, `... -m ruff format --check .`, `... -m pytest -q` (green locally).
-4. CI runs the same on push with a read-only token; actions are pinned to commit SHAs.
-5. Stage 1 needs the verified TPC-DS names pasted into `docs/discovery.md`.
-6. `pipeline/__init__.py` exists; Spark transforms go in `pipeline/` during Stages 1-3.
-7. `config/retail.yaml` is created in Stage 4 and is not present yet.
-8. `data/gold/` stays empty until the Stage 3 export.
-9. PySpark 4.3.0 is pinned but not installed locally (network aborted); install before Stage 2 Windows Spark tests.
-10. gitleaks runs via pre-commit (`.pre-commit-config.yaml`, v8.29.1); install the binary on PATH, then `pre-commit install`.
-11. Audit command: `.\.venv\Scripts\python.exe -m pip_audit`.
-12. Human: push, confirm Actions green, enable Dependabot alerts + secret scanning.
-13. Branch is `master`; rename to `main` before Stage 12 deploy if needed.
-14. Contracts C1-C9 are copied from PLAN Section 3; names are expected until Stage 1 verifies them.
-15. No engine/narrate/app logic exists yet.
+### Stage 0 (condensed)
+- Built: Section 5 skeleton; `AGENTS.md`; `progress.md`; `pyproject.toml` (ruff, pytest markers, coverage); pinned requirements; `.gitignore`; `.env.example`; `.streamlit/config.toml`; pre-commit + gitleaks; CI; Dependabot; `tests/test_repo_hygiene.py`; placeholder README. No data/engine code.
+- Tests: red 4 failed / 2 passed -> green 6 passed; coverage N/A.
+- Gates: ruff/pytest green; gitleaks clean (v8.29.1); pip-audit clean. CI first push pending.
+- Handoff: recreate with `.venv` + `pip install -r requirements-dev.txt`; CI read-only; gitleaks binary must be on PATH; branch was `master`; Contracts C1-C9 expected names.
 
-### Stage 1
-- Built: `pipeline/sqlutil.py` + `tests/test_sqlutil.py`; `pipeline/notebooks/01_discovery.py`; `docs/discovery.md` (filled); `pipeline/notebooks/01_bronze.py`; `pipeline/notebooks/01_bronze_checks.py`. Targets `workspace.whyengine.bronze_*`.
-- Tests: red 1 collection error (module missing) -> green 18 passed; full suite 24 passed; coverage `pipeline/sqlutil.py` 100%. Notebook checks are human-run (no local Spark).
-- Verified 2026-12-06: `01_bronze.py` created all six tables in `workspace.whyengine`; `01_bronze_checks.py` passed with source-matching counts and unique item/date/address keys.
-- Gate checklist:
-```
-Gate checklist for Stage 1
-CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps  [x] C5 ruff clean  [x] C6 module size  [x] C7 no magic numbers  [x] C8 errors/logging
-TEST : [x] T1 red then green (1 error -> 18 passed)  [x] T2 every edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 100% pipeline/sqlutil.py)  [x] T6 property tests (stages 5-6)  [x] T7 regressions  [x] T8 failure paths
-SEC  : [x] S1 secrets (committed tree clean; local .env is gitignored)  [x] S2 input validation  [x] S3 forbidden calls/paths  [x] S4 SQL identifiers  [x] S5 supply chain  [x] S6 untrusted text  [x] S7 least privilege  [x] S8 fail closed  [x] S9 integrity/atomic (N/A: no committed data files)  [x] S10 limits (N/A)  [x] S11 privacy (synthetic sample only)
-PERF : [x] P1 measured vs budget (source and Bronze counts match; runtime not captured)  [x] P2 Spark rules (column pruning; one count per table)  [x] P3 pandas rules (N/A)  [x] P4 algorithms (no row loops)  [x] P5 app rules (N/A)
-CTX  : [x] X1 read order  [x] X2 previous stage verified  [x] X3 no silent contract change  [x] X4 asked when unsure  [x] X5 handoff + commit  [x] X6 progress.md size
-Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged tree; local .env ignored)  [x] pip-audit clean
-```
-- Handoff (max 15 lines):
-1. Stage 1 complete: `safe_identifier` + Bronze verified in `workspace.whyengine`.
-2. Verified source: `samples.tpcds_sf1`, Spark 4.2.0; all six tables exist; Contracts updated.
-3. `pipeline/sqlutil.py::safe_identifier(name) -> str` rejects anything outside `^[A-Za-z_][A-Za-z0-9_]{0,62}$`.
-4. Run `.\.venv\Scripts\python.exe -m pytest tests/test_sqlutil.py -q` (18 passed, 100% coverage).
-5. Target is `workspace.whyengine`; both Bronze notebooks already use `CATALOG = "workspace"`.
-6. Bronze was created and checks passed on 2026-12-06; re-run both after any change.
-7. Bronze targets: `bronze_store_sales`, `bronze_web_sales`, `bronze_catalog_sales`, `bronze_item`, `bronze_date_dim`, `bronze_customer_address`.
-8. Bronze row counts equal the source counts recorded in Numbers (verified).
-9. Checks assert exact column lists and unique item/date/address keys.
-10. Revenue Decision D5 = extended sales price; units = quantity.
-11. Address Decision D6 = store `ss_addr_sk`, web `ws_bill_addr_sk`, catalog `cs_bill_addr_sk`.
-12. Nulls are heavy in the facts (store about 129k); Stage 2 drops null/negative quantity or revenue.
-13. The local `.env` is gitignored; gitleaks scans staged files, not it.
-14. Stage 2 is next: build `build_silver` with Spark tests; C1 is confirmed.
-15. No Silver/Gold/engine code exists yet; do not start Stage 2 in this session.
+### Stage 1 (condensed)
+- Built: `pipeline/sqlutil.py` + 18 tests; discovery/Bronze/checks notebooks; `docs/discovery.md`. Targets `workspace.whyengine.bronze_*`.
+- Tests: red 1 collection error -> green 18 passed; coverage `pipeline/sqlutil.py` 100%; notebook checks human-run.
+- Verified 2026-12-06: all six Bronze tables created; counts match source; item/date/address keys unique.
+- Handoff: `safe_identifier` rejects outside `^[A-Za-z_][A-Za-z0-9_]{0,62}$`; revenue = D5 extended price, units = quantity, address = D6; nulls heavy in facts; next Stage 2 `build_silver`.
 
 ### Stage 2
 - Built: `pipeline/transforms.py::build_silver` (DataFrame API); `tests/test_silver.py` (27 `spark` tests); `tests/conftest.py` (CI-only Spark deselection with a hard failure under `WHYENGINE_REQUIRE_SPARK=1`); `requirements-spark.txt` (`pyspark==4.2.0`); `pipeline/notebooks/02_silver.py` and `02_silver_checks.py`; CI `spark-tests` job (Ubuntu, Temurin Java 17, 90% coverage on `pipeline.transforms`).
@@ -289,3 +251,31 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green (non-spark; Spa
 13. Run `pytest tests/test_config.py tests/test_loader.py tests/test_detect.py --cov=engine.config --cov=engine.loader --cov=engine.detect --cov-branch`.
 14. Spark tests remain CI-only; no Spark code was added.
 15. Next stage is Stage 5 (PVM); do not start it in this session.
+
+### Stage 5
+- Built: `engine/pvm.py` (`align_week`, `decompose`) + `tests/test_pvm.py`. Section 4 formulas; fully vectorized pandas, no row loops.
+- Tests: red 1 collection error (module missing) -> green 32 passed; identity property 200 hypothesis examples; permutation and revenue-scaling properties; coverage 100% branch (96 statements, 22 branches). Full non-spark 155 passed, 1 skipped; data 2 passed.
+- Verified on real data: first flagged week 2000-02-28, g=0.978675, 1,434 aligned cells; `align_week` + `decompose` best 0.0115 s (5 runs 0.0115-0.0129 s) vs 0.05 s; sum of effects == excess 4,476,205.69.
+- Gate checklist:
+```
+Gate checklist for Stage 5
+CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps  [x] C5 ruff clean  [x] C6 module size (pvm.py 132 lines)  [x] C7 no magic numbers  [x] C8 errors/logging
+TEST : [x] T1 red then green (1 collection error -> 32 passed)  [x] T2 every listed edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 100% branch)  [x] T6 property tests (identity 200 examples, permutation, scaling)  [x] T7 regressions  [x] T8 failure paths (NaN/inf/negative/revenue-without-units/missing baseline/non-Monday)
+SEC  : [x] S1 secrets  [x] S2 input validation (required columns, finite, non-negative, revenue-without-units)  [x] S3 forbidden calls/paths (no eval/exec)  [x] S4 SQL identifiers (N/A: pandas only)  [x] S5 supply chain (no new deps)  [x] S6 untrusted text (N/A)  [x] S7 least privilege (read-only frames)  [x] S8 fail closed (raises ValueError)  [x] S9 integrity/atomic (N/A: no file writes)  [x] S10 limits (N/A: one week)  [x] S11 privacy (synthetic sample only)
+PERF : [x] P1 measured vs budget (0.0115 s <= 0.05 s; numbers recorded)  [x] P2 Spark rules (N/A)  [x] P3 pandas rules (vectorized; category merge measured)  [x] P4 algorithms (one merge, no loops)  [x] P5 app rules (N/A)
+CTX  : [x] X1 read order  [x] X2 previous stage verified (84 + 123 + 2)  [x] X3 no silent contract change (signatures recorded)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size
+Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged tree; working-tree finding is the gitignored `.env` only)  [x] pip-audit clean (no new deps)
+```
+- Handoff (max 15 lines):
+1. Stage 5 complete: `engine/pvm.py` with `align_week(cells, week, g, config)` and `decompose(aligned)` + 32 tests.
+2. `align_week` requires a Monday week and finite non-negative `g`; baseline = `week - 7*baseline_lag_weeks` days; raises if the baseline week is missing.
+3. Output columns: dimensions + `expected_units`, `expected_revenue`, `actual_units`, `actual_revenue`; outer join, missing filled 0, sorted by dimensions.
+4. `decompose` adds `price`, `volume`, `mix`, `new_lost`; continuing = units > 0 on both sides; a zero-units side is new (`+actual_revenue`) or lost (`-expected_revenue`).
+5. Identity holds exactly: `sum(price+volume+mix+new_lost) == sum(actual_revenue - expected_revenue)` (200 hypothesis examples; real week exact).
+6. Edge cases covered: worked example both slices, no change, price/volume/mix-only, all new/lost/mixed, single cell, empty, `g=0`, invalid values, 1e12, permutation, scaling.
+7. Coverage 100% branch on `engine/pvm.py`; full non-spark suite 155 passed, 1 skipped; data tests 2 passed.
+8. Timing on real flagged week 2000-02-28 (1,434 cells): best 0.0115 s, budget 0.05 s.
+9. No contract change; Stage 5 signatures recorded in Contracts; Decision D23 records zero-unit classification and two-week validation scope.
+10. Run: `pytest tests/test_pvm.py --cov=engine.pvm --cov-branch`; `pytest -m "not spark"`; `pytest -m data`.
+11. The only working-tree gitleaks finding is the gitignored `.env`; the staged tree must be clean at commit.
+12. Next stage is Stage 6 (`engine/drivers.py::find_drivers`); do not start it in this session.
