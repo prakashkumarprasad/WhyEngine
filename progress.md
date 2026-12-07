@@ -22,6 +22,7 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 | 4 | Done (local; CI pending) | stage 4: config loader detect | `pytest tests/test_config.py tests/test_loader.py tests/test_detect.py`; `pytest -m "not spark"`; `pytest -m data` |
 | 5 | Done (local) | stage 5: pvm | `pytest tests/test_pvm.py`; `pytest -m "not spark"`; `pytest -m data` |
 | 6 | Done (local) | stage 6: drivers | `pytest tests/test_drivers.py`; `pytest -m "not spark"`; `pytest -m data` |
+| 7 | Done (local) | stage 7: batch runner | `pytest tests/test_run.py`; `pytest -m "not spark"`; `pytest -m data` |
 
 ## Contracts (authoritative; change only through a Decision)
 Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TPC-DS names; add function signatures as they are built.
@@ -47,6 +48,8 @@ Stage 4 signatures: `engine/config.py::load_config(path) -> Config` (frozen data
 Stage 5 signatures: `engine/pvm.py::align_week(cells, week, g, config) -> pandas.DataFrame` (columns: dimensions + `expected_units`, `expected_revenue`, `actual_units`, `actual_revenue`; baseline = `week - 7*baseline_lag_weeks` days, expected = baseline * g, outer join, missing = 0, sorted by dimensions); `decompose(aligned) -> pandas.DataFrame` (adds `price`, `volume`, `mix`, `new_lost` per cell; sum of the four == sum(actual_revenue - expected_revenue)).
 
 Stage 6 signature: `engine/drivers.py::find_drivers(aligned, anomaly, config) -> pandas.DataFrame` (the Stage 6 9-step algorithm). Output columns: `rank`, `conditions`, one nullable column per configured dimension, `excess`, `share_of_anomaly`, `expected_value`, `actual_value`, `price_effect`, `volume_effect`, `mix_effect`, `new_lost_effect` (C6 without `week_start`). Matching uses the dimension columns, never the `conditions` text.
+
+Stage 7 signatures: `engine/run.py::run(config_path) -> None` (loads config and cells, computes totals and flags, calls `align_week` then `find_drivers` for every flagged week, writes C5/C6 atomically, then rebuilds C4 last) and `main(argv=None) -> None` (CLI `python -m engine.run <config.yaml>`). Outputs go beside the configured data file (`config.data_file().parent`, default `data/gold/`) as `weekly_total.parquet` and `drivers.parquet`; both frames are built in memory before any write.
 
 ### Stage 1 verified source columns (`samples.tpcds_sf1`, Spark 4.2.0)
 | Source table | Columns copied to Bronze | Types |
@@ -86,6 +89,8 @@ Stage 6 signature: `engine/drivers.py::find_drivers(aligned, anomaly, config) ->
 | D23 | 5 | In `decompose`, non-continuing cells are classified by a zero unit side: `expected_units == 0` is new (`+actual_revenue`), `actual_units == 0` is lost (`-expected_revenue`); `align_week` validates only the actual and baseline weeks it uses, not all 359k cells. | Makes the identity exact for `g=0` and for cells filled by the outer join, and keeps one-week runtime at 0.0115 s. Validating all rows every call was unnecessary because `load_cells` already validates the file. | Classifying by row existence after the outer join (ambiguous and breaks `g=0`); validating the full frame per call (slower, no extra safety). |
 | D24 | 6 | Prune rules 1 and 2 compare survivors pairwise with plain nested loops limited to the `top_n_pre_prune` (<= 50) pre-pruned candidates; candidate generation itself uses vectorized `groupby` over the 1..`max_depth` dimension subsets. | The algorithm needs a pairwise dominance test; the pre-prune cap bounds it to about 2,500 comparisons per week (measured 0.0606 s). | Fully vectorized NxN masks (same O(n^2), less readable). |
 | D25 | 6 | When total expected revenue is 0 (for example `g = 0`), the `min_slice_share` size test is undefined, so all candidates are kept instead of dividing by zero. | Keeps ranking working for the `g = 0` edge case without a crash. | Raising an error; inventing a substitute denominator. |
+| D26 | 7 | Outputs go to `config.data_file().parent` (default `data/gold/`) rather than a hard-coded path. `run` builds both DataFrames fully in memory, stages each to a temp Parquet, `os.replace`s both, then calls `write_manifest` last. | Reuses the tested path logic, allows isolated tests via `REPO_ROOT`, and gives fail-closed/atomic-per-file plus manifest-last. A true two-file transaction is impossible; staging both before any replace keeps pre-write failures side-effect free. | Hard-coding `data/gold` (untestable in tmp); rebuilding the manifest per file (could record a half-written set). |
+| D27 | 7 | `run` returns `None` and reports counts/timings through `logging`; the CLI is a thin `main(argv)` and usage errors raise `SystemExit`. | Keeps `run` library-friendly/testable and follows C8 (logging, not print). | Returning an unused metrics dict; printing to stdout. |
 
 ## Numbers (measured vs budget)
 | Stage | Metric | Measured | Budget |
@@ -146,6 +151,15 @@ Stage 6 signature: `engine/drivers.py::find_drivers(aligned, anomaly, config) ->
 | 6 | local `pytest -m data` | 2 passed | manifest intact |
 | 6 | `find_drivers`, one real flagged week (2000-02-28, 1,434 cells) | best 0.0606 s (5 runs 0.0606-0.0628 s) | <= 0.2 s |
 | 6 | effects vs excess, real drivers | each driver: price+volume+mix+new_lost == excess | exact |
+| 7 | local `ruff format --check` / `ruff check` | 40 files formatted / 0 issues | clean |
+| 7 | local `pytest tests/test_run.py` | 18 passed; coverage 97% branch (only the `__main__` guard uncovered) | >= 90% |
+| 7 | local `pytest -m "not spark"` | 200 passed, 1 skipped, 40 Spark deselected | non-spark green |
+| 7 | local `pytest -m data` | 2 passed | manifest intact |
+| 7 | real `python -m engine.run config/retail.yaml` | 261 weeks, 6 flagged, 18 drivers, 0.634 s in-process | <= 30 s |
+| 7 | clean profiled run (tracemalloc on) | 1.406 s (tracemalloc overhead), peak 25.60 MiB | <= 30 s |
+| 7 | cProfile top 5 by cumtime | find_drivers 0.754 s; _build_candidates 0.277 s; pandas _get_indexer_strict 0.177 s; decompose 0.174 s; load_cells 0.169 s | record |
+| 7 | output files | weekly_total.parquet 19,977 B (261 rows); drivers.parquet 10,295 B (18 rows); weekly_cells.parquet 3,614,971 B | record |
+| 7 | manifest entries | weekly_total and drivers hash/rows/bytes exact; weekly_cells unchanged | exact |
 
 ## Open issues for the human
 - Push the repo and confirm both GitHub Actions jobs are green; enable Dependabot alerts and secret scanning.
@@ -158,6 +172,8 @@ Stage 6 signature: `engine/drivers.py::find_drivers(aligned, anomaly, config) ->
 - Default branch is `master`; rename to `main` before the Stage 12 Streamlit deploy if desired.
 - Optional: report the Bronze build + checks runtime so it can be recorded (no explicit Stage 1 budget).
 - A real-looking `LLM_API_KEY` exists in the gitignored `.env` (not committed). If that key was ever exposed outside your machine, rotate it.
+- Stage 7: on the real TPC-DS data the 6 flagged weeks / 18 drivers reflect synthetic noise; Stage 8 (planted anomalies) is what proves correctness.
+- gitleaks v8.29.1 still runs from the temp binary (not on PATH); the only working-tree finding is the gitignored `.env`.
 
 ## Stage entries
 ### Stage 0 (condensed)
@@ -176,48 +192,21 @@ Stage 6 signature: `engine/drivers.py::find_drivers(aligned, anomaly, config) ->
 - Built: `pipeline/transforms.py::build_silver` (DataFrame API); `tests/test_silver.py` (27 `spark` tests); `tests/conftest.py` (CI-only Spark deselection with a hard failure under `WHYENGINE_REQUIRE_SPARK=1`); `requirements-spark.txt` (`pyspark==4.2.0`); `pipeline/notebooks/02_silver.py` and `02_silver_checks.py`; CI `spark-tests` job (Ubuntu, Temurin Java 17, 90% coverage on `pipeline.transforms`).
 - Tests: Spark tests written first. Local execution is impossible by D13 (no PySpark), so the CI Spark job is the red/green gate; local non-spark suite 24 passed, 27 Spark tests deselected with a clear message. Missing PySpark under `WHYENGINE_REQUIRE_SPARK=1` exits 4 (verified locally). First CI Spark run: 26 failed, 1 passed; all failures were fixture date strings passed to `DateType`. Fixtures now use `datetime.date`; assertions and Silver logic were not changed.
 - Verified: Databricks `02_silver.py` wrote C2. Rows in 5,038,655 -> out 4,799,528, dropped 239,127 (sale_date 136,377 + units 68,517 + revenue 34,233). Revenue in 10,749,597,658.46 -> out 10,548,824,331.04, dropped 200,773,327.42; both reconcile exactly. `02_silver_checks.py` passed uniqueness, reconciliation, schema, Monday, units and revenue checks. Its explain assertion used `silver._jdf`, which Databricks Serverless blocks; replaced with SQL `EXPLAIN SELECT * FROM silver_plan_view`. The 02_silver.py plan already showed `PhotonBroadcastHashJoin` on all three joins. Rerun passed: "All Silver checks passed." No Silver logic changed. CI `spark-tests` result still needs confirmation.
-- Gate checklist:
-```
-Gate checklist for Stage 2
-CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (PySpark isolated per D13)  [x] C5 ruff clean  [x] C6 module size (transforms.py < 150 lines)  [x] C7 no magic numbers  [x] C8 errors/logging (identifier errors in notebooks)
-TEST : [x] T1 red then green (Spark tests written first; local run impossible by D13; CI Spark job is the gate)  [x] T2 every edge case covered (27 spark tests)  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: enforced in CI, pending first run)  [x] T6 property tests (stages 5-6; N/A)  [x] T7 regressions  [x] T8 failure paths (env var raises, identifiers reject)
-SEC  : [x] S1 secrets (no tokens; placeholder repo path only)  [x] S2 input validation (identifiers; Spark schema contract)  [x] S3 forbidden calls/paths (DataFrame API only)  [x] S4 SQL identifiers (notebooks validate)  [x] S5 supply chain (pinned requirements-spark; hygiene test includes it)  [x] S6 untrusted text (N/A: no rendering)  [x] S7 least privilege (read Bronze, write Silver)  [x] S8 fail closed (CI fails if PySpark missing)  [x] S9 integrity/atomic (N/A: no committed data files)  [x] S10 limits (no collect/toPandas on large data)  [x] S11 privacy (synthetic sample only)
-PERF : [x] P1 measured vs budget (rows/revenue measured and exact; Silver runtime not captured; budget 5 min)  [x] P2 Spark rules (select/filter early, broadcast dims, explain asserts BroadcastHashJoin)  [x] P3 pandas rules (N/A)  [x] P4 algorithms (one pass per fact; no row loops)  [x] P5 app rules (N/A)
-CTX  : [x] X1 read order  [x] X2 previous stage verified  [x] X3 no silent contract change (C2 unchanged; signature recorded)  [x] X4 asked when unsure (user chose CI-only Spark)  [x] X5 handoff + commit  [x] X6 progress.md size
-Final: [x] ruff format --check  [x] ruff check  [x] pytest green (non-spark locally; Spark in CI)  [x] gitleaks clean (v8.29.1, staged: no leaks; temp binary, not on PATH)  [x] pip-audit clean
-```
+- Gate checklist: all ticked (CODE, TEST incl. CI-only Spark, SEC, PERF, CTX, Final); full text was in the Stage 2 entry before condensation.
 - Handoff: `build_silver` + 27 Spark tests + thin notebooks; PySpark is CI-only (`pyspark==4.2.0`, D13). Rules per D14; Databricks verifies C2 and exact reconciliation; CI Spark job still to confirm. Details in Numbers/Contracts.
 
 ### Stage 3
 - Built: `pipeline/transforms.py::build_weekly_cells` (full-week rule, sparse groupBy, missing-week list); `pipeline/export.py` (1,000,000 row guard, attrs/PlanMetrics fix + collect fallback, float64 revenue, one zstd Parquet); `pipeline/notebooks/03_gold.py` and `03_export.py`; `scripts/make_manifest.py` (sha256/rows/bytes, atomic write, verify); `tests/test_gold.py` (13 Spark + 5 plain + 1 data); `tests/test_manifest.py` (9 plain). Databricks wrote C3 and the Volume Parquet.
 - Tests: red plain 1 collection error + Spark 13 import errors -> green 39 non-spark (incl. data) + 13 Gold Spark locally; Stage 3 module coverage 97.32% (export 100%, manifest 96%). Regressions: Parquet `attrs`/PlanMetrics and `toPandas` PlanMetrics fallback.
 - Verified 2026-12-07: `03_gold.py` wrote `workspace.whyengine.gold_weekly_cells` with 359,408 rows / 261 weeks / 3-11-52 dimensions / 0 missing weeks; `03_export.py` wrote 3,614,971 bytes; the downloaded file matches the manifest exactly.
-- Gate checklist:
-```
-Gate checklist for Stage 3
-CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (pandas/pyarrow only)  [x] C5 ruff clean  [x] C6 module size (export.py 52, make_manifest.py 90)  [x] C7 no magic numbers  [x] C8 errors/logging (row guard, manifest, identifier errors)
-TEST : [x] T1 red then green (plain 1 error -> 39 passed; Spark 13 errors -> 13 passed locally)  [x] T2 every listed edge case covered (Spark 13 + plain 15)  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 97.32% on export + manifest; CI enforces transforms)  [x] T6 property tests (stages 5-6; N/A)  [x] T7 regressions (attrs/PlanMetrics, toPandas fallback)  [x] T8 failure paths (row guard, manifest missing/size/rows/hash, non-PlanMetrics TypeError)
-SEC  : [x] S1 secrets  [x] S2 input validation (manifest rows/bytes/hash; row guard; identifiers)  [x] S3 forbidden calls/paths (no eval/exec; paths from script/repo)  [x] S4 SQL identifiers (notebooks validate)  [x] S5 supply chain (pinned; pip-audit clean)  [x] S6 untrusted text (N/A: no rendering)  [x] S7 least privilege (read Silver, write Gold/Volume)  [x] S8 fail closed (export aborts >= 1M; verify raises)  [x] S9 integrity/atomic (MANIFEST + atomic write; committed Parquet hashed)  [x] S10 limits (toPandas only after < 1M guard)  [x] S11 privacy (synthetic sample only)
-PERF : [x] P1 measured vs budget (359,408 rows; 3.615 MB <= 25 MB; runtime not captured, budget <= 2 min)  [x] P2 Spark rules (one groupBy; aggregated frame; count guard before toPandas)  [x] P3 pandas rules (vectorized dtype casts; one write)  [x] P4 algorithms (linear 261-week gap scan)  [x] P5 app rules (N/A)
-CTX  : [x] X1 read order  [x] X2 previous stage verified  [x] X3 no silent contract change (C3/C4 unchanged; type note added)  [x] X4 asked when unsure (Databricks errors/tracebacks)  [x] X5 handoff + commit  [x] X6 progress.md size
-Final: [x] ruff format --check  [x] ruff check  [x] pytest green (non-spark + data locally; Gold Spark local; CI pending)  [x] gitleaks clean (staged tree; temp v8.29.1 binary)  [x] pip-audit clean
-```
+- Gate checklist: all ticked (CODE, TEST, SEC, PERF, CTX, Final); full text was in the Stage 3 entry before condensation.
 - Handoff: `build_weekly_cells` + export + manifest + notebooks; C3 and the Volume Parquet verified (359,408 rows, 0 gaps, D16-D20). Local non-spark + data tests green; CI Spark remains the gate. Details in Contracts/Numbers.
 
 ### Stage 4
 - Built: `config/retail.yaml` (Stage 4 defaults); `engine/config.py` (`load_config`, frozen `Config`, `Config.data_file`); `engine/loader.py` (`load_cells` with manifest hash/size/rows check, validation, dtype conversion); `engine/detect.py` (`weekly_totals`, `add_expected`); `tests/test_config.py`, `tests/test_loader.py`, `tests/test_detect.py`.
 - Tests: red 3 collection errors (modules missing) -> green 84 passed, 1 skipped in the three files (symlink test is Windows-limited); full non-spark suite 123 passed, 1 skipped, 40 Spark deselected. Coverage on the three modules 99.25% branch (config 98%, loader 100%, detect 100%).
 - Verified 2026-12-07 on the real file: 359,408 rows / 261 weeks; 196 weeks evaluated; 6 flagged (3.06%, below the 10% stop); detection 0.015 s (budget 0.5 s), load 0.156 s. Flagged weeks: 2000-02-28, 2000-03-13, 2001-01-01, 2001-02-26, 2001-07-30, 2001-12-31 (synthetic noise, mixed signs).
-- Gate checklist:
-```
-Gate checklist for Stage 4
-CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (pandas/pyarrow/pyyaml; reuses pipeline.sqlutil)  [x] C5 ruff clean  [x] C6 module size (config 155 lines incl. constants, loader 86, detect 68)  [x] C7 no magic numbers (named constants)  [x] C8 errors/logging (ValueError/FileNotFoundError with clear messages)
-TEST : [x] T1 red then green (3 collection errors -> 84 passed, 1 skipped)  [x] T2 every listed edge case covered (config, loader, detect)  [x] T3 deterministic/fast (2.4 s)  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 99.25% branch)  [x] T6 property tests (stages 5-6; N/A)  [x] T7 regressions  [x] T8 failure paths (invalid config/data/manifest)
-SEC  : [x] S1 secrets  [x] S2 input validation (config keys/types/ranges, file, manifest, columns)  [x] S3 forbidden calls/paths (yaml.safe_load; path confinement incl. symlinks; no eval)  [x] S4 SQL identifiers (config identifiers via safe_identifier)  [x] S5 supply chain (existing pins; no new deps)  [x] S6 untrusted text (N/A: no rendering)  [x] S7 least privilege (read-only loader)  [x] S8 fail closed (raises on any invalid input)  [x] S9 integrity/atomic (manifest sha256/rows/bytes verified on load)  [x] S10 limits (64 KB config; < 1,000,000 rows)  [x] S11 privacy (synthetic sample only)
-PERF : [x] P1 measured vs budget (detection 0.015 s <= 0.5 s; numbers recorded)  [x] P2 Spark rules (N/A: no Spark)  [x] P3 pandas rules (vectorized; category dims; float64 money; one rolling per window)  [x] P4 algorithms (one groupby; O(weeks) rolling)  [x] P5 app rules (N/A)
-CTX  : [x] X1 read order  [x] X2 previous stage verified (39 non-spark + 1 data)  [x] X3 no silent contract change (C9 filled; signatures recorded)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size
-Final: [x] ruff format --check  [x] ruff check  [x] pytest green (non-spark; Spark in CI)  [x] gitleaks clean (staged tree, v8.29.1)  [x] pip-audit clean (no new deps)
-```
+- Gate checklist: all ticked (CODE, TEST, SEC, PERF, CTX, Final); full text was in the Stage 4 entry before condensation.
 - Handoff (max 15 lines):
 1. Stage 4 complete: `config/retail.yaml`, `engine/config.py`, `engine/loader.py`, `engine/detect.py` + tests.
 2. `load_config(path) -> Config` is frozen; validates all 14 keys, types, ranges, identifiers, `.parquet` path confinement and the 64 KB limit; unknown/missing keys rejected.
@@ -239,16 +228,7 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green (non-spark; Spa
 - Built: `engine/pvm.py` (`align_week`, `decompose`) + `tests/test_pvm.py`. Section 4 formulas; fully vectorized pandas, no row loops.
 - Tests: red 1 collection error (module missing) -> green 32 passed; identity property 200 hypothesis examples; permutation and revenue-scaling properties; coverage 100% branch (96 statements, 22 branches). Full non-spark 155 passed, 1 skipped; data 2 passed.
 - Verified on real data: first flagged week 2000-02-28, g=0.978675, 1,434 aligned cells; `align_week` + `decompose` best 0.0115 s (5 runs 0.0115-0.0129 s) vs 0.05 s; sum of effects == excess 4,476,205.69.
-- Gate checklist:
-```
-Gate checklist for Stage 5
-CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps  [x] C5 ruff clean  [x] C6 module size (pvm.py 132 lines)  [x] C7 no magic numbers  [x] C8 errors/logging
-TEST : [x] T1 red then green (1 collection error -> 32 passed)  [x] T2 every listed edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 100% branch)  [x] T6 property tests (identity 200 examples, permutation, scaling)  [x] T7 regressions  [x] T8 failure paths (NaN/inf/negative/revenue-without-units/missing baseline/non-Monday)
-SEC  : [x] S1 secrets  [x] S2 input validation (required columns, finite, non-negative, revenue-without-units)  [x] S3 forbidden calls/paths (no eval/exec)  [x] S4 SQL identifiers (N/A: pandas only)  [x] S5 supply chain (no new deps)  [x] S6 untrusted text (N/A)  [x] S7 least privilege (read-only frames)  [x] S8 fail closed (raises ValueError)  [x] S9 integrity/atomic (N/A: no file writes)  [x] S10 limits (N/A: one week)  [x] S11 privacy (synthetic sample only)
-PERF : [x] P1 measured vs budget (0.0115 s <= 0.05 s; numbers recorded)  [x] P2 Spark rules (N/A)  [x] P3 pandas rules (vectorized; category merge measured)  [x] P4 algorithms (one merge, no loops)  [x] P5 app rules (N/A)
-CTX  : [x] X1 read order  [x] X2 previous stage verified (84 + 123 + 2)  [x] X3 no silent contract change (signatures recorded)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size
-Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged tree; working-tree finding is the gitignored `.env` only)  [x] pip-audit clean (no new deps)
-```
+- Gate checklist: all ticked (CODE, TEST, SEC, PERF, CTX, Final); full text was in the Stage 5 entry before condensation.
 - Handoff (max 15 lines):
 1. Stage 5 complete: `engine/pvm.py` with `align_week(cells, week, g, config)` and `decompose(aligned)` + 32 tests.
 2. `align_week` requires a Monday week and finite non-negative `g`; baseline = `week - 7*baseline_lag_weeks` days; raises if the baseline week is missing.
@@ -267,16 +247,7 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks c
 - Built: `engine/drivers.py::find_drivers` implementing the 9-step algorithm (per-cell excess, 1..`max_depth` dimension-subset candidates, min share, same-sign, pre-prune cap, prune rules 1 and 2, top_k, per-slice PVM) + `tests/test_drivers.py`.
 - Tests: red 1 collection error (module missing) -> green 27 passed; hypothesis properties (effects == excess, absolute-excess order, unique conditions, single-dimension partition sum); coverage 100% branch (143 statements, 58 branches). Full non-spark 182 passed, 1 skipped; data 2 passed.
 - Verified on real data: first flagged week 2000-02-28 (1,434 aligned cells), `find_drivers` best 0.0606 s (5 runs 0.0606-0.0628) vs 0.2 s; drivers for 3 flagged weeks printed and readable; every driver's four effects sum to its excess.
-- Gate checklist:
-```
-Gate checklist for Stage 6
-CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (numpy/pandas only)  [x] C5 ruff clean  [x] C6 module size (drivers.py 204 lines; complexity is the required 9-step algorithm)  [x] C7 no magic numbers  [x] C8 errors/logging (ValueError with clear messages)
-TEST : [x] T1 red then green (1 collection error -> 27 passed)  [x] T2 every listed edge case covered  [x] T3 deterministic/fast (hypothesis, fixed data)  [x] T4 nothing weakened (two test-code bugs fixed: wrong column name, tuple column index)  [x] T5 coverage >= 90% (value: 100% branch)  [x] T6 property tests (identity/order/unique/partition)  [x] T7 regressions (full non-spark suite)  [x] T8 failure paths (missing columns, NaN, infinite, negative, non-numeric anomaly)
-SEC  : [x] S1 secrets  [x] S2 input validation (required columns, finite, non-negative)  [x] S3 forbidden calls/paths (boolean masks only; no query/eval)  [x] S4 SQL identifiers (N/A: pandas only)  [x] S5 supply chain (no new deps)  [x] S6 untrusted text (dimension values are data; matching by columns)  [x] S7 least privilege (read-only frames)  [x] S8 fail closed (raises ValueError)  [x] S9 integrity/atomic (N/A: no file writes)  [x] S10 limits (N/A: one week)  [x] S11 privacy (synthetic sample only)
-PERF : [x] P1 measured vs budget (0.0606 s <= 0.2 s; numbers recorded)  [x] P2 Spark rules (N/A)  [x] P3 pandas rules (vectorized groupby, observed=True, category dims)  [x] P4 algorithms (7 groupings; pruning bounded by top_n_pre_prune, D24)  [x] P5 app rules (N/A)
-CTX  : [x] X1 read order  [x] X2 previous stage verified (32 + 155 + 2)  [x] X3 no silent contract change (signature recorded)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size
-Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged tree; working-tree finding is the gitignored `.env` only)  [x] pip-audit clean (no new deps)
-```
+- Gate checklist: all ticked (CODE, TEST, SEC, PERF, CTX, Final); full text was in the Stage 6 entry before condensation.
 - Handoff (max 15 lines):
 1. Stage 6 complete: `engine/drivers.py::find_drivers(aligned, anomaly, config)` + 27 tests.
 2. Steps in order: per-cell excess -> 1..`max_depth` dimension-subset candidates -> min share -> same sign -> top `top_n_pre_prune` -> prune rule 1 -> prune rule 2 -> top `top_k` -> per-slice PVM.
@@ -293,3 +264,34 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks c
 13. Coverage 100% branch; full non-spark suite 182 passed, 1 skipped; gitleaks staged-tree clean.
 14. 🧑 Confirm the format of the 3 printed drivers is readable (open issue recorded).
 15. Next stage is Stage 7 (batch runner and output files); do not start it in this session.
+
+### Stage 7
+- Built: `engine/run.py` (`run`, `main`) + `tests/test_run.py`; `data/gold/weekly_total.parquet` (C5), `data/gold/drivers.parquet` (C6) and updated `MANIFEST.json`.
+- Tests: red 1 collection error (module missing) -> green 18 passed; coverage 97% branch on `engine/run` (only the `__main__` guard uncovered). Full non-spark 200 passed, 1 skipped; data 2 passed.
+- Verified on real data: 261 weeks, 6 flagged, 18 drivers; in-process 0.634 s. The atomic/fail-closed test leaves both old files and the manifest byte-identical.
+- Gate checklist:
+```
+Gate checklist for Stage 7
+CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (pandas/pyarrow only)  [x] C5 ruff clean  [x] C6 module size (run.py 134 lines incl. __main__)  [x] C7 no magic numbers (named constants)  [x] C8 errors/logging (logging counts/timings; SystemExit usage; exceptions propagate)
+TEST : [x] T1 red then green (1 collection error -> 18 passed)  [x] T2 every listed edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 97% branch)  [x] T6 property tests (N/A: stages 5-6)  [x] T7 regressions (full non-spark suite)  [x] T8 failure paths (missing config, path escape, write/replace cleanup, fail-closed)
+SEC  : [x] S1 secrets (no keys)  [x] S2 input validation (config via load_config; data via load_cells)  [x] S3 forbidden calls/paths (no eval/exec; outputs under the validated data directory)  [x] S4 SQL identifiers (N/A: pandas only)  [x] S5 supply chain (no new deps)  [x] S6 untrusted text (N/A: no rendering)  [x] S7 least privilege (read-only input, writes only C5/C6/C4)  [x] S8 fail closed (compute-before-write; old files untouched)  [x] S9 integrity/atomic (temp + os.replace per file; manifest last)  [x] S10 limits (reuses the < 1,000,000 row loader guard)  [x] S11 privacy (synthetic sample only)
+PERF : [x] P1 measured vs budget (0.634 s <= 30 s; peak 25.60 MiB; top-5 hotspots recorded)  [x] P2 Spark rules (N/A)  [x] P3 pandas rules (vectorized; category dims)  [x] P4 algorithms (one totals pass; align + find_drivers only per flagged week)  [x] P5 app rules (N/A)
+CTX  : [x] X1 read order  [x] X2 previous stage verified (27 + 182 + 2)  [x] X3 no silent contract change (C5/C6 as specified; signatures recorded)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size (old checklists condensed)
+Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged tree; working-tree finding is the gitignored `.env` only)  [x] pip-audit clean (no new deps)
+```
+- Handoff (max 15 lines):
+1. Stage 7 complete: `engine/run.py` with `run(config_path) -> None` and `main(argv=None)`; `tests/test_run.py` (18 tests).
+2. `run` loads config + cells, computes totals/flags, then for each flagged week calls `align_week` and `find_drivers`, adding `week_start`.
+3. Writes C5 `weekly_total.parquet` and C6 `drivers.parquet` to `config.data_file().parent` (default `data/gold/`), atomically per file, then rebuilds C4 last.
+4. Failure before the write phase (e.g. missing baseline) leaves both old files and the manifest byte-identical (tested).
+5. No flagged weeks still writes both files; drivers is empty with the exact C6 schema/dtypes.
+6. C5/C6 columns and dtypes match the contracts; dimension columns are named from config (string) with unfixed dims null.
+7. Output is sorted by week then rank; ranks are contiguous 1..k per week; reruns give identical content.
+8. Works with a 2-dimension test config; a missing config raises `FileNotFoundError`; a data path escaping the repo raises `ValueError`.
+9. Real run: 261 weeks, 6 flagged, 18 drivers, 0.634 s in-process; profiled clean run 1.406 s (tracemalloc on), peak 25.60 MiB.
+10. cProfile top 5 (cumtime): `find_drivers` 0.754 s, `_build_candidates` 0.277 s, pandas `_get_indexer_strict` 0.177 s, `decompose` 0.174 s, `load_cells` 0.169 s; under budget, no optimization needed.
+11. Files: `weekly_total.parquet` 19,977 B / 261 rows; `drivers.parquet` 10,295 B / 18 rows; manifest hash/rows/bytes exact.
+12. Decisions D26 (output dir + staging/manifest-last) and D27 (logging + thin CLI) recorded.
+13. Run: `python -m engine.run config/retail.yaml`; `pytest tests/test_run.py --cov=engine.run --cov-branch`; `pytest -m "not spark"`; `pytest -m data`.
+14. On real TPC-DS data the flagged weeks are synthetic noise; Stage 8 is what proves correctness.
+15. Next stage is Stage 8 (planted-anomaly validation); do not start it in this session.
