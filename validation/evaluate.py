@@ -313,28 +313,16 @@ def run_validation(config_path: str = DEFAULT_CONFIG, seeds=None, n_shocks: int 
         result = evaluate_shocks(shocked, truth, cells, config)
         all_truth.extend(result["truth"])
         all_week_records.extend(result["week_records"])
-        per_seed.append(
-            {
-                "seed": seed,
-                **{name: result[name] for name in METRIC_NAMES},
-                "runtime_seconds": result["runtime_seconds"],
-            }
-        )
+        per_seed.append({"seed": seed, **{name: result[name] for name in METRIC_NAMES}})
     total_runtime = time.perf_counter() - started
+    LOGGER.info("validation runtime %.1f s for %d seeds", total_runtime, len(seed_list))
 
     return _summarize(
-        config,
-        config_path,
-        seed_list,
-        n_shocks,
-        per_seed,
-        all_truth,
-        all_week_records,
-        total_runtime,
+        config, config_path, seed_list, n_shocks, per_seed, all_truth, all_week_records
     )
 
 
-def _summarize(config, config_path, seeds, n_shocks, per_seed, truth, week_records, runtime):
+def _summarize(config, config_path, seeds, n_shocks, per_seed, truth, week_records):
     metrics = {name: _aggregate([row[name] for row in per_seed]) for name in METRIC_NAMES}
     gaps = [
         row["attribution_top3"] - row["naive_attribution_top3"]
@@ -350,7 +338,6 @@ def _summarize(config, config_path, seeds, n_shocks, per_seed, truth, week_recor
         "metrics": metrics,
         "breakdowns": breakdowns,
         "targets": _targets(metrics),
-        "runtime_seconds": float(runtime),
         "per_seed": per_seed,
     }
 

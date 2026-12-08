@@ -5,9 +5,9 @@
     "sha256": "e436dfdbb5652a157c3c123c9fb234de3f22216d7d30a50bf2de72d1249087b4"
   },
   "validation.json": {
-    "bytes": 12070,
+    "bytes": 11127,
     "rows": null,
-    "sha256": "397f8ee4ec73a3cd0fb5909ffe4a2b240d7a03975480a1943498de6ae2c07941"
+    "sha256": "f21416eb0e42f6aef278d58b25407ea07c71eea132c816362fc31a0abc80d9c4"
   },
   "weekly_cells.parquet": {
     "bytes": 3614971,

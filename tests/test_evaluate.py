@@ -207,6 +207,7 @@ def test_run_validation_aggregates(monkeypatch):
     summary = run_validation("x.yaml", seeds=[1, 2], n_shocks=1)
 
     assert summary["seeds"] == [1, 2]
+    assert "runtime_seconds" not in summary
     assert summary["metrics"]["attribution_top3"]["mean"] == 1.0
     assert summary["metrics"]["beat_naive_gap"]["mean"] == 0.5
     assert summary["targets"]["attribution_top3"]["met"] is True
@@ -223,7 +224,6 @@ def test_write_validation_writes_file_and_manifest(monkeypatch, tmp_path):
         "metrics": {},
         "breakdowns": {},
         "targets": {},
-        "runtime_seconds": 0.0,
         "per_seed": [],
     }
     monkeypatch.setattr(
@@ -233,7 +233,9 @@ def test_write_validation_writes_file_and_manifest(monkeypatch, tmp_path):
     path = write_validation(seeds=[100, 101], n_shocks=1, output_dir=tmp_path)
 
     assert path == tmp_path / VALIDATION
-    assert json.loads(path.read_text(encoding="utf-8"))["seeds"] == [100, 101]
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["seeds"] == [100, 101]
+    assert "runtime_seconds" not in written
     manifest = json.loads((tmp_path / "MANIFEST.json").read_text(encoding="utf-8"))
     assert manifest[VALIDATION]["rows"] is None
     verify_manifest(tmp_path)
@@ -348,7 +350,6 @@ def test_write_validation_defaults_to_reporting_seeds(monkeypatch, tmp_path):
             "metrics": {},
             "breakdowns": {},
             "targets": {},
-            "runtime_seconds": 0.0,
             "per_seed": [],
         }
 

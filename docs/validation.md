@@ -42,9 +42,11 @@ The data is **synthetic TPC-DS** sample data, aggregated to weekly cells
 | Engine minus naive | +0.0017 | 0.013 | > 0 | yes (marginal) |
 | False-alarm rate | **3.59%** | 0.02% | <= 5% | yes |
 | Detection recall (impact >= 5%) | **0.150** | 0.081 | >= 0.9 | **no** |
-| Runtime (20 seeds x 10 shocks) | 148.3 s | - | <= 300 s | yes |
+| Runtime (logged, 20 seeds x 10 shocks) | 83-148 s | - | <= 300 s | yes |
 
-`python -m validation.evaluate` runs one seed (10 shocks) in about **7.4 s** (budget 15 s).
+`python -m validation.evaluate` logs the runtime: the first 20-seed run took **148.3 s**
+(about 7.4 s/seed); a later run took 83.4 s. Runtime is **not** written to `validation.json`,
+so re-runs of the file are byte-identical and the manifest does not churn (Decision D31).
 
 ### By shock type
 
@@ -56,8 +58,12 @@ The data is **synthetic TPC-DS** sample data, aggregated to weekly cells
 
 ### By size bucket (impact as % of total revenue)
 
+Buckets with no shocks report `null`, never an error (PLAN Stage 8).
+
 | Impact bucket | Shocks | Avg impact | Detection recall | Attribution top-3 |
 |---|---|---|---|---|
+| 0-0.5% | 0 | null | null | null |
+| 0.5-1% | 0 | null | null | null |
 | 1-2% | 3 | 1.8% | null (all < 5%) | 0.889 |
 | 2-5% | 38 | 3.7% | null (all < 5%) | 0.661 |
 | 5-10% | 63 | 7.3% | 0.051 | 0.915 |
@@ -99,6 +105,10 @@ overall and 0.99 for the largest shock bucket, against a naive baseline of 0.897
 baseline is only marginally worse because these planted shocks are large and clean, so growth
 adjustment and pruning rarely change the ranking here.
 
+**Decision D30 accepts this miss.** The config keeps `z_threshold = 3.5` and we do not tune
+further. The 0.9 target stays visible in `validation.json` (`targets.detection_recall.target`)
+and is reported as **MISSED**; the target is never edited.
+
 ### Tuning (seeds 0-9 only)
 
 We tested lowering the threshold. At `z_threshold = 3.0` detection recall rose from 0.144 to
@@ -134,4 +144,6 @@ pytest tests/test_plant.py tests/test_evaluate.py
 ```
 
 `python -m validation.evaluate` writes `data/gold/validation.json` atomically and refreshes
-`data/gold/MANIFEST.json` (which now records JSON files with `"rows": null`).
+`data/gold/MANIFEST.json` (which now records JSON files with `"rows": null`). The file is
+deterministic: runtime is logged to stdout, not stored, so a re-run does not change the file or
+the manifest (D31).
