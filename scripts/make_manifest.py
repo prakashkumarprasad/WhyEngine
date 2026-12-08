@@ -8,6 +8,7 @@ import pyarrow.parquet as pq
 
 MANIFEST_NAME = "MANIFEST.json"
 CHUNK_SIZE = 1024 * 1024
+DATA_SUFFIXES = (".parquet", ".json")
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "gold"
 
 
@@ -26,23 +27,27 @@ def parquet_rows(path: Path) -> int:
 
 
 def data_files(data_dir: Path) -> list[Path]:
-    """Return the Parquet data files, skipping hidden files and the manifest."""
+    """Return the data files, skipping hidden files and the manifest itself."""
     return sorted(
         path
         for path in data_dir.iterdir()
-        if path.is_file() and path.suffix == ".parquet" and not path.name.startswith(".")
+        if path.is_file()
+        and path.suffix in DATA_SUFFIXES
+        and not path.name.startswith(".")
+        and path.name != MANIFEST_NAME
     )
 
 
 def build_manifest(data_dir: Path) -> dict:
-    """Return one manifest entry per data file."""
+    """Return one manifest entry per data file (rows is null for JSON files)."""
+    return {path.name: _entry(path) for path in data_files(data_dir)}
+
+
+def _entry(path: Path) -> dict:
     return {
-        path.name: {
-            "sha256": sha256_file(path),
-            "rows": parquet_rows(path),
-            "bytes": path.stat().st_size,
-        }
-        for path in data_files(data_dir)
+        "sha256": sha256_file(path),
+        "rows": parquet_rows(path) if path.suffix == ".parquet" else None,
+        "bytes": path.stat().st_size,
     }
 
 
@@ -76,7 +81,7 @@ def verify_manifest(data_dir: Path) -> None:
             raise ValueError(f"size mismatch for {name}")
         if sha256_file(path) != entry["sha256"]:
             raise ValueError(f"hash mismatch for {name}")
-        if parquet_rows(path) != entry["rows"]:
+        if entry.get("rows") is not None and parquet_rows(path) != entry["rows"]:
             raise ValueError(f"row count mismatch for {name}")
 
 

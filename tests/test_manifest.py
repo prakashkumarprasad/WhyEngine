@@ -84,6 +84,32 @@ def test_manifest_ignores_hidden_files(tmp_path):
     assert ".gitkeep" not in _load_manifest(tmp_path)
 
 
+def test_manifest_includes_json_with_null_rows(tmp_path):
+    _write_parquet(tmp_path / "weekly_cells.parquet")
+    validation = tmp_path / "validation.json"
+    validation.write_text('{"seeds": [1]}', encoding="utf-8")
+
+    write_manifest(tmp_path)
+
+    manifest = _load_manifest(tmp_path)
+    assert manifest["validation.json"]["rows"] is None
+    assert manifest["validation.json"]["bytes"] == validation.stat().st_size
+    assert manifest["validation.json"]["sha256"] == sha256_file(validation)
+    verify_manifest(tmp_path)
+
+
+def test_manifest_detects_changed_json(tmp_path):
+    _write_parquet(tmp_path / "weekly_cells.parquet")
+    validation = tmp_path / "validation.json"
+    validation.write_text('{"seeds": [1]}', encoding="utf-8")
+    write_manifest(tmp_path)
+
+    validation.write_text('{"seeds": [1, 2]}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="size|hash"):
+        verify_manifest(tmp_path)
+
+
 def test_manifest_fails_on_size_mismatch(tmp_path):
     data_file = tmp_path / "weekly_cells.parquet"
     _write_parquet(data_file)
