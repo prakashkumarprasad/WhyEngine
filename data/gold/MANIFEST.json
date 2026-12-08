@@ -4,6 +4,11 @@
     "rows": 18,
     "sha256": "e436dfdbb5652a157c3c123c9fb234de3f22216d7d30a50bf2de72d1249087b4"
   },
+  "narratives.json": {
+    "bytes": 1758,
+    "rows": null,
+    "sha256": "87e94b2dce62321e13c000e93447f68b29f2291f3d7eb918d34df4e026b62f27"
+  },
   "validation.json": {
     "bytes": 10734,
     "rows": null,

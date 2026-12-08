@@ -8,3 +8,5 @@ pip-audit==2.10.1
 pre-commit==4.7.0
 pyyaml==6.0.4
 openpyxl==3.1.5
+# Stage 9 narrative build only (LLM rewording is optional and cached).
+requests==2.34.2

@@ -1,0 +1,32 @@
+{
+  "2000-02-28": {
+    "input_hash": "79573d34de959565e41d63068299c123e842d957e839b8c61f14085d55f00104",
+    "source": "template",
+    "text": "Revenue for the week of 2000-02-28 was 22.8% above expectation (4,476,206). 67% of the gap came from channel store, mainly volume (2,588,498)."
+  },
+  "2000-03-13": {
+    "input_hash": "c0f915af40ddbb37d3e72f38855fd5a364ef013cdf51d2eb05aaf226265965ea",
+    "source": "template",
+    "text": "Revenue for the week of 2000-03-13 was 13.5% above expectation (2,807,783). 99% of the gap came from channel store, mainly volume (2,814,995)."
+  },
+  "2001-01-01": {
+    "input_hash": "e8bd3f0ad94ab389e7b74855966fd55ebc545cd66a1d2f4589ca2e6db91bd33b",
+    "source": "template",
+    "text": "Revenue for the week of 2001-01-01 was 17.4% above expectation (4,142,077). 66% of the gap came from channel store, mainly volume (2,837,173)."
+  },
+  "2001-02-26": {
+    "input_hash": "a96960094e8b7b105e4c6c2c8ce6dcd0a31166c21494e37f4d9dc2b00f533975",
+    "source": "template",
+    "text": "Revenue for the week of 2001-02-26 was 21.5% below expectation (5,173,233). 65% of the gap came from channel store, mainly volume (3,084,764)."
+  },
+  "2001-07-30": {
+    "input_hash": "5b7f9417d58994abdcf1b9c0b4aa1ffae9400108590ae1947b1d5bd3044fb778",
+    "source": "template",
+    "text": "Revenue for the week of 2001-07-30 was 22.0% below expectation (10,518,487). 55% of the gap came from channel store, mainly volume (5,556,984)."
+  },
+  "2001-12-31": {
+    "input_hash": "1c776ee4395159ad29bf24c8ca2a53d7e3ec83f78d88c20c5537cb76f7017b7d",
+    "source": "template",
+    "text": "Revenue for the week of 2001-12-31 was 59.6% above expectation (16,595,717). 66% of the gap came from channel store, mainly volume (10,959,193)."
+  }
+}

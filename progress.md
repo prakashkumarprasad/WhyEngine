@@ -24,6 +24,7 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 | 6 | Done (local) | stage 6: drivers | `pytest tests/test_drivers.py`; `pytest -m "not spark"`; `pytest -m data` |
 | 7 | Done (local) | stage 7: batch runner | `pytest tests/test_run.py`; `pytest -m "not spark"`; `pytest -m data` |
 | 8 | Done (local) | stage 8: validation | `pytest tests/test_plant.py tests/test_evaluate.py`; `pytest -m "not spark"`; `pytest -m data` |
+| 9 | Done (local) | stage 9: narratives | `pytest tests/test_template.py tests/test_verify.py tests/test_llm.py tests/test_build.py`; `pytest -m "not spark"`; `pytest -m data` |
 
 ## Contracts (authoritative; change only through a Decision)
 Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TPC-DS names; add function signatures as they are built.
@@ -104,6 +105,7 @@ atomically, then `write_manifest`); `compare_driver_to_truth(driver_dims, truth_
 | D30 | 8 | ACCEPT the detection-recall miss: reported 0.150 vs the 0.9 target. Keep `z_threshold = 3.5`; do not tune further. Cause: the weekly year-over-year ratio is noisy (std ~6.7%, MAD ~4%), so 3.5-sigma is about 23% of total revenue and most planted shocks fall below it. The 0.9 target stays visible in `validation.json` and `docs/validation.md` and is reported as MISSED; the target is not edited. | The detector is intentionally conservative; false-alarm rate is 3.59% (<= 5%) and attribution top-3 is 0.899 (>= 0.8). Honest reporting of a real limitation is better than a tuned-to-pass number. | `z_threshold = 3.0` (recall 0.203 but false alarms 4.79%, near the 5% budget, and still far from 0.9); lowering further breaches the false-alarm budget; changing the 0.9 target would hide the miss. |
 | D31 | 8 | Move `runtime_seconds` out of `validation.json` (C8): `run_validation` logs the total runtime and C8 stores only deterministic fields (parameters, seeds, metrics, breakdowns, targets, per_seed). This keeps C8 byte-identical across re-runs so the manifest no longer churns; it amends the C8 description that said "runtime". | Re-runs must not dirty `data/gold/MANIFEST.json`; the measured runtime is still recorded in `docs/validation.md` and the command log. | Keeping runtime in the hashed file (every run changes bytes/hash); excluding `validation.json` from C4 (Stage 10 needs to hash-check it). |
 | D32 | 8 | Data JSON is written with explicit LF (`newline="\n"`) and `.gitattributes` pins `data/gold/*.json` to `text eol=lf` (`*.parquet binary`). | Windows CRLF made the worktree `validation.json` 11,127 bytes while the Git blob/Linux checkout was 10,734, so CI's `verify_manifest` failed on size. Pinning LF makes the manifest hash the exact bytes every platform checks out. | Relying on `core.autocrlf` (platform-dependent); marking JSON binary (keeps mixed CRLF in history); excluding JSON from the manifest. |
+| D33 | 9 | Ship the **template only** by default; LLM wording is opt-in via `--llm`. HTTP client is `requests` to the Groq OpenAI-compatible endpoint (`CHAT_URL` constant, model `llama-3.1-8b-instant` overridable via `LLM_MODEL`); key only from `LLM_API_KEY`, never printed/logged/stored; at most 3 retries on network/HTTP 429 with exponential backoff, no retry on 401/403; LLM output accepted iff `verify.numbers_ok`; results cached by `sha256(inputs + model + prompt version)`. | The human must compare template vs LLM output (`python -m narrate.build` vs `--llm`) and change this Decision if LLM wording is clearly better; otherwise say so in the README (AI only where helpful). | Keeping LLM on by default (would make calls on every build); recording no decision until comparison. | |
 
 ## Numbers (measured vs budget)
 | Stage | Metric | Measured | Budget |
@@ -187,6 +189,10 @@ atomically, then `write_manifest`); `compare_driver_to_truth(driver_dims, truth_
 | 8 | one week 2002-06-03 sensitivity: store/catalog/web drop x0.5 | impact 23.7/16.9/9.3%; z -3.42/-2.31/-1.06; none flagged | record |
 | 8 | runtime (logged, not in C8): one seed / 20 seeds | ~4-7 s / 83-148 s | <= 15 s / <= 300 s |
 | 8 | `data/gold/validation.json` | 12,070 B; manifest sha/bytes exact, `rows: null` | record |
+| 9 | narrative tests passed | 77 | green |
+| 9 | Stage 9 module coverage | 99% branch (template/verify 100%, llm 95%, build 97%) | >= 90% |
+| 9 | narrative build runtime (6 flagged weeks) | 0.85 s | under 1 s |
+| 9 | narratives.json flagged weeks | 6 | equals weekly_total flagged count |
 
 ## Open issues for the human
 - Push the repo and confirm both GitHub Actions jobs are green; enable Dependabot alerts and secret scanning.
@@ -204,10 +210,7 @@ atomically, then `write_manifest`); `compare_driver_to_truth(driver_dims, truth_
 
 ## Stage entries
 ### Stage 0 (condensed)
-- Built: Section 5 skeleton; `AGENTS.md`; `progress.md`; `pyproject.toml` (ruff, pytest markers, coverage); pinned requirements; `.gitignore`; `.env.example`; `.streamlit/config.toml`; pre-commit + gitleaks; CI; Dependabot; `tests/test_repo_hygiene.py`; placeholder README. No data/engine code.
-- Tests: red 4 failed / 2 passed -> green 6 passed; coverage N/A.
-- Gates: ruff/pytest green; gitleaks clean (v8.29.1); pip-audit clean. CI first push pending.
-- Handoff: recreate with `.venv` + `pip install -r requirements-dev.txt`; CI read-only; gitleaks binary must be on PATH; branch was `master`; Contracts C1-C9 expected names.
+- Repo skeleton, tooling, CI, AGENTS.md, progress.md; ruff/pytest/gitleaks/pip-audit green; placeholder README; no engine code.
 
 ### Stage 1 (condensed)
 - Built: `pipeline/sqlutil.py` + 18 tests; discovery/Bronze/checks notebooks; `docs/discovery.md`. Targets `workspace.whyengine.bronze_*`.
@@ -312,3 +315,16 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks c
 13. Run: `pytest tests/test_plant.py tests/test_evaluate.py --cov=validation.plant --cov=validation.evaluate --cov-branch`; `pytest -m "not spark"`; `pytest -m data`.
 14. Coverage 96%; ruff 45 files clean; pip-audit clean; gitleaks clean on the staged tree.
 15. Next stage is Stage 9 (narratives); do not start it in this session.
+
+### Stage 9 (condensed)
+- Built: `narrate/template.py`, `verify.py`, `llm.py`, `build.py` (`python -m narrate.build [--llm]`), `data/gold/narratives.json` (C7), and `tests/test_template.py`, `tests/test_verify.py`, `tests/test_llm.py`, `tests/test_build.py`. The deterministic template is always produced; the LLM only rewords pre-formatted strings and is accepted iff `verify.numbers_ok` passes; cache key is `sha256(inputs + model + prompt version)`. The key comes only from `LLM_API_KEY` and is never printed, logged or stored. All HTTP is mocked in tests.
+- Tests: written first (red 4 collection errors) then green 77 passed; Stage 9 coverage 99% branch (template/verify 100%, llm 95%, build 97%); full non-spark 330 passed, 1 skipped; data 2 passed. Every listed edge case is covered.
+- Verified: `narratives.json` written for 6 flagged weeks, all pass `numbers_ok`; `MANIFEST.json` updated with `narratives.json` (`rows: null`); template build 0.85 s for 6 weeks.
+- Decision D33 recorded: ship template only by default; LLM wording is opt-in (`--llm`); human to compare and confirm.
+- Appendix D ticked: CODE C1-C8 [x]; TEST T1-T5,T8 [x]; SEC S1,S2,S6,S8,S10 [x]; PERF P1 measured [x]; CTX X1-X6 [x]; Final ruff/pytest/gitleaks/pip-audit green.
+- Handoff:
+  1. `pip install -r requirements-dev.txt` (adds `requests==2.34.2`).
+  2. Template build: `python -m narrate.build` -> `data/gold/narratives.json`.
+  3. LLM build: `$env:LLM_API_KEY="..."` then `python -m narrate.build --llm` (model via `$env:LLM_MODEL=...`).
+  4. Compare outputs: copy `data/gold/narratives.json` aside, run both builds, and diff `text` per week; `source` shows `template` vs `llm`.
+  5. If LLM wording is clearly better, flip Decision D33; otherwise keep template only and say so in the README (AI only where helpful).
