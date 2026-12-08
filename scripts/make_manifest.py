@@ -57,7 +57,7 @@ def write_manifest(data_dir: Path) -> Path:
     target = data_dir / MANIFEST_NAME
     handle, temp_name = tempfile.mkstemp(dir=data_dir, prefix=".manifest-", suffix=".tmp")
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
             json.dump(manifest, stream, indent=2, sort_keys=True)
             stream.write("\n")
             stream.flush()

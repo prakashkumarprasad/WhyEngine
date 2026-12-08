@@ -422,7 +422,7 @@ def _write_json_atomic(payload: dict, target: Path) -> None:
         dir=target.parent, prefix=f".{target.name}-", suffix=".tmp"
     )
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
             json.dump(payload, stream, indent=2, sort_keys=True, default=_json_default)
             stream.write("\n")
             stream.flush()

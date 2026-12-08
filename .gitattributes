@@ -1,0 +1,2 @@
+*.parquet binary
+data/gold/*.json text eol=lf

@@ -75,3 +75,15 @@ def test_top_level_packages_import():
     for package in TOP_LEVEL_PACKAGES:
         module = importlib.import_module(package)
         assert module is not None
+
+
+def test_gitattributes_forces_lf_for_data_json():
+    text = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+    rules = [
+        line.split()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert any(
+        parts and parts[0] == "data/gold/*.json" and "eol=lf" in parts[1:] for parts in rules
+    )
