@@ -1,5 +1,6 @@
 import os
 import tempfile
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -122,6 +123,7 @@ def _write_data(sheet, weekly_total: pd.DataFrame, drivers: pd.DataFrame) -> dic
     _wrap(sheet.cell(1, FLAGGED_LIST_COLUMN))
     for offset, week in enumerate(flagged[WEEK_NAME]):
         cell = sheet.cell(2 + offset, FLAGGED_LIST_COLUMN, _cell_value(week))
+        cell.number_format = "yyyy-mm-dd"
         _wrap(cell)
 
     _set_widths(sheet, DATA_WIDTHS)
@@ -165,9 +167,10 @@ def _write_bridge(sheet, layout: dict, weekly_total: pd.DataFrame) -> None:
         return
 
     weeks = weekly_total.loc[weekly_total[FLAG_COLUMN], WEEK_NAME]
-    selected = pd.Timestamp(weeks.max()).strftime("%Y-%m-%d")
+    selected = pd.Timestamp(weeks.max()).date()
     sheet["A2"] = "Selected flagged week"
     sheet["B2"] = selected
+    sheet["B2"].number_format = "yyyy-mm-dd"
 
     list_letter = get_column_letter(FLAGGED_LIST_COLUMN)
     validation = DataValidation(
@@ -189,22 +192,28 @@ def _write_bridge(sheet, layout: dict, weekly_total: pd.DataFrame) -> None:
     def driver_range(column: str) -> str:
         return f"Data!${column}${driver_first}:${column}${driver_last}"
 
+    sheet["A3"] = "Status"
+    _bold(sheet["A3"])
+    sheet["B3"] = f'=IF(IFERROR(MATCH($B$2,{week_range(WEEK_COLUMN)},0),0)>0,"OK","WEEK NOT FOUND")'
+
     rows = (
         (
             "Expected total",
-            f"=INDEX({week_range(EXPECTED_COLUMN)},MATCH($B$2,{week_range(WEEK_COLUMN)},0))",
+            f'=IF($B$3<>"OK","WEEK NOT FOUND",INDEX({week_range(EXPECTED_COLUMN)},'
+            f"MATCH($B$2,{week_range(WEEK_COLUMN)},0)))",
         ),
         (
             "Driver 1 effect",
-            f"=SUMIFS({driver_range(EXCESS_COLUMN)},{driver_range(WEEK_COLUMN)},$B$2,"
-            f"{driver_range(RANK_COLUMN)},1)",
+            f'=IF($B$3<>"OK","WEEK NOT FOUND",SUMIFS({driver_range(EXCESS_COLUMN)},'
+            f"{driver_range(WEEK_COLUMN)},$B$2,{driver_range(RANK_COLUMN)},1))",
         ),
-        ("All other cells", "=B8-B5-B6"),
+        ("All other cells", '=IF($B$3<>"OK","WEEK NOT FOUND",B8-B5-B6)'),
         (
             "Actual total",
-            f"=INDEX({week_range(REVENUE_COLUMN)},MATCH($B$2,{week_range(WEEK_COLUMN)},0))",
+            f'=IF($B$3<>"OK","WEEK NOT FOUND",INDEX({week_range(REVENUE_COLUMN)},'
+            f"MATCH($B$2,{week_range(WEEK_COLUMN)},0)))",
         ),
-        ("Check (must be 0)", "=B5+B6+B7-B8"),
+        ("Check (must be 0)", '=IF($B$3<>"OK","WEEK NOT FOUND",B5+B6+B7-B8)'),
     )
     for row, (label, formula) in enumerate(rows, start=5):
         sheet.cell(row, 1, label)
@@ -223,13 +232,13 @@ def _write_bridge(sheet, layout: dict, weekly_total: pd.DataFrame) -> None:
         sheet.cell(
             row,
             2,
-            f"=SUMIFS({driver_range(column)},{driver_range(WEEK_COLUMN)},$B$2,"
-            f"{driver_range(RANK_COLUMN)},1)",
+            f'=IF($B$3<>"OK","WEEK NOT FOUND",SUMIFS({driver_range(column)},'
+            f"{driver_range(WEEK_COLUMN)},$B$2,{driver_range(RANK_COLUMN)},1))",
         )
     sheet["A16"] = "Split total"
-    sheet["B16"] = "=SUM(B12:B15)"
+    sheet["B16"] = '=IF($B$3<>"OK","WEEK NOT FOUND",SUM(B12:B15))'
     sheet["A17"] = "Split check (must match Driver 1)"
-    sheet["B17"] = "=B16-B6"
+    sheet["B17"] = '=IF($B$3<>"OK","WEEK NOT FOUND",B16-B6)'
 
     sheet["A18"] = "All drivers for the selected week (ranks can overlap; only Driver 1 is bridged)"
     for column, name in enumerate(("rank", "conditions", "excess"), start=1):
@@ -266,10 +275,20 @@ def _write_chart(sheet) -> None:
     sheet["F3"] = "Up"
     sheet["G3"] = "Down"
     steps = (
-        ("Expected", 0, "=MAX(B5,0)", "=MAX(-B5,0)"),
-        ("Driver 1", "=MIN(B5,B5+B6)", "=MAX(B6,0)", "=MAX(-B6,0)"),
-        ("All other", "=MIN(B5+B6,B8)", "=MAX(B7,0)", "=MAX(-B7,0)"),
-        ("Actual", 0, "=MAX(B8,0)", "=MAX(-B8,0)"),
+        ("Expected", 0, '=IF($B$3<>"OK",0,MAX(B5,0))', '=IF($B$3<>"OK",0,MAX(-B5,0))'),
+        (
+            "Driver 1",
+            '=IF($B$3<>"OK",0,MIN(B5,B5+B6))',
+            '=IF($B$3<>"OK",0,MAX(B6,0))',
+            '=IF($B$3<>"OK",0,MAX(-B6,0))',
+        ),
+        (
+            "All other",
+            '=IF($B$3<>"OK",0,MIN(B5+B6,B8))',
+            '=IF($B$3<>"OK",0,MAX(B7,0))',
+            '=IF($B$3<>"OK",0,MAX(-B7,0))',
+        ),
+        ("Actual", 0, '=IF($B$3<>"OK",0,MAX(B8,0))', '=IF($B$3<>"OK",0,MAX(-B8,0))'),
     )
     for row, (label, base, up, down) in enumerate(steps, start=4):
         sheet.cell(row, 4, label)
@@ -306,7 +325,7 @@ def _write_readme(sheet, layout: dict) -> None:
     sheet["A1"] = "WhyEngine revenue bridge"
     _bold(sheet["A1"])
     sheet["A2"] = "Synthetic benchmark data."
-    sheet["A3"] = "Pick a flagged week from the dropdown in Bridge!B2."
+    sheet["A3"] = "Pick a flagged week in Bridge!B2; B3 shows OK or WEEK NOT FOUND."
     sheet["A4"] = "Only Driver 1 is bridged; lower-ranked drivers can overlap it."
     sheet["A5"] = "Bridge cells are formulas: INDEX, MATCH and SUMIFS. No macros or links."
     if not layout["has_flagged"]:
@@ -333,6 +352,8 @@ def _set_widths(sheet, widths: dict[str, int]) -> None:
 
 
 def _number_format(name: str) -> str | None:
+    if name == WEEK_NAME:
+        return "yyyy-mm-dd"
     if name in MONEY_COLUMNS:
         return "#,##0.00"
     if name in ("units", "rank"):
@@ -348,7 +369,11 @@ def _cell_value(value):
     if value is None:
         return None
     if isinstance(value, pd.Timestamp):
-        return value.strftime("%Y-%m-%d")
+        return value.date()
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
     if pd.isna(value):
         return None
     if hasattr(value, "item"):

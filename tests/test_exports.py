@@ -1,6 +1,8 @@
+import re
 import shutil
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -239,6 +241,31 @@ def _formula_cells(workbook):
                     yield cell
 
 
+def _bridge_values(weekly_total, drivers, week):
+    week = pd.Timestamp(week)
+    row = weekly_total.loc[weekly_total["week_start"] == week].iloc[0]
+    week_drivers = drivers.loc[drivers["week_start"] == week]
+    first = week_drivers.loc[week_drivers["rank"] == 1]
+    expected = float(row["expected_revenue"])
+    actual = float(row["revenue"])
+    driver_one = float(first["excess"].sum())
+    all_other = actual - expected - driver_one
+    split = {
+        column: float(first[column].sum())
+        for column in ("price_effect", "volume_effect", "mix_effect", "new_lost_effect")
+    }
+    return {
+        "expected": expected,
+        "driver_one": driver_one,
+        "all_other": all_other,
+        "actual": actual,
+        "check": expected + driver_one + all_other - actual,
+        "split": split,
+        "driver_count": len(week_drivers),
+        "ranks": sorted(int(rank) for rank in week_drivers["rank"]),
+    }
+
+
 def _csv_matches_parquet(csv_path, parquet_path):
     frame = pd.read_parquet(parquet_path)
     csv = pd.read_csv(csv_path)
@@ -342,7 +369,7 @@ def test_excel_data_sheet_matches_the_frames(tmp_path):
     headers, rows = _find_table(sheet, "Weekly totals", len(TOTAL_COLUMNS))
     assert headers == TOTAL_COLUMNS
     assert len(rows) == len(weekly_total)
-    assert rows[1][0] == "2020-01-06"
+    assert rows[1][0] == datetime(2020, 1, 6)
     assert rows[1][1] == pytest.approx(180.0)
 
     headers, rows = _find_table(sheet, "Drivers", len(DRIVER_COLUMNS))
@@ -407,17 +434,17 @@ def test_bridge_chart_formulas_use_min_base_and_absolute_height(tmp_path):
 
     bridge = load_workbook(path)["Bridge"]
     assert bridge["E4"].value == 0
-    assert bridge["F4"].value == "=MAX(B5,0)"
-    assert bridge["G4"].value == "=MAX(-B5,0)"
-    assert bridge["E5"].value == "=MIN(B5,B5+B6)"
-    assert bridge["F5"].value == "=MAX(B6,0)"
-    assert bridge["G5"].value == "=MAX(-B6,0)"
-    assert bridge["E6"].value == "=MIN(B5+B6,B8)"
-    assert bridge["F6"].value == "=MAX(B7,0)"
-    assert bridge["G6"].value == "=MAX(-B7,0)"
+    assert bridge["F4"].value == '=IF($B$3<>"OK",0,MAX(B5,0))'
+    assert bridge["G4"].value == '=IF($B$3<>"OK",0,MAX(-B5,0))'
+    assert bridge["E5"].value == '=IF($B$3<>"OK",0,MIN(B5,B5+B6))'
+    assert bridge["F5"].value == '=IF($B$3<>"OK",0,MAX(B6,0))'
+    assert bridge["G5"].value == '=IF($B$3<>"OK",0,MAX(-B6,0))'
+    assert bridge["E6"].value == '=IF($B$3<>"OK",0,MIN(B5+B6,B8))'
+    assert bridge["F6"].value == '=IF($B$3<>"OK",0,MAX(B7,0))'
+    assert bridge["G6"].value == '=IF($B$3<>"OK",0,MAX(-B7,0))'
     assert bridge["E7"].value == 0
-    assert bridge["F7"].value == "=MAX(B8,0)"
-    assert bridge["G7"].value == "=MAX(-B8,0)"
+    assert bridge["F7"].value == '=IF($B$3<>"OK",0,MAX(B8,0))'
+    assert bridge["G7"].value == '=IF($B$3<>"OK",0,MAX(-B8,0))'
 
 
 def test_negative_week_bridge_formulas_and_check_cell(tmp_path):
@@ -425,14 +452,14 @@ def test_negative_week_bridge_formulas_and_check_cell(tmp_path):
     build_excel.write_workbook(_negative_weekly_total(), _negative_drivers(), path)
 
     bridge = load_workbook(path)["Bridge"]
-    assert bridge["B2"].value == "2021-01-04"
-    assert bridge["B9"].value == "=B5+B6+B7-B8"
-    assert bridge["E5"].value == "=MIN(B5,B5+B6)"
-    assert bridge["F5"].value == "=MAX(B6,0)"
-    assert bridge["G5"].value == "=MAX(-B6,0)"
-    assert bridge["E6"].value == "=MIN(B5+B6,B8)"
-    assert bridge["F6"].value == "=MAX(B7,0)"
-    assert bridge["G6"].value == "=MAX(-B7,0)"
+    assert bridge["B2"].value == datetime(2021, 1, 4)
+    assert bridge["B9"].value == '=IF($B$3<>"OK","WEEK NOT FOUND",B5+B6+B7-B8)'
+    assert bridge["E5"].value == '=IF($B$3<>"OK",0,MIN(B5,B5+B6))'
+    assert bridge["F5"].value == '=IF($B$3<>"OK",0,MAX(B6,0))'
+    assert bridge["G5"].value == '=IF($B$3<>"OK",0,MAX(-B6,0))'
+    assert bridge["E6"].value == '=IF($B$3<>"OK",0,MIN(B5+B6,B8))'
+    assert bridge["F6"].value == '=IF($B$3<>"OK",0,MAX(B7,0))'
+    assert bridge["G6"].value == '=IF($B$3<>"OK",0,MAX(-B7,0))'
 
     expected = 150.0
     driver_one = -70.0
@@ -454,6 +481,7 @@ def test_bridge_and_data_are_formatted_for_reading(tmp_path):
     assert data.column_dimensions["C"].width >= 30
     assert data["C2"].alignment.wrap_text is True
     assert data["C3"].alignment.wrap_text is True
+    assert data["A3"].number_format == "yyyy-mm-dd"
     assert data["B3"].number_format == "#,##0.00"
     assert data["C3"].number_format == "#,##0"
     assert data["E3"].number_format == "0.000"
@@ -461,9 +489,86 @@ def test_bridge_and_data_are_formatted_for_reading(tmp_path):
     assert bridge.column_dimensions["A"].width >= 36
     assert bridge["A5"].alignment.wrap_text is True
     assert bridge["A18"].alignment.wrap_text is True
+    assert bridge["B2"].number_format == "yyyy-mm-dd"
     assert bridge["B5"].number_format == "#,##0.00"
     assert bridge["C20"].number_format == "#,##0.00"
     assert chart.y_axis.numFmt.formatCode == "#,##0"
+
+
+def test_dropdown_weeks_are_real_dates_of_the_same_type(tmp_path):
+    totals = pd.read_parquet(DATA_DIR / "weekly_total.parquet")
+    drivers = pd.read_parquet(DATA_DIR / "drivers.parquet")
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(totals, drivers, path)
+
+    workbook = load_workbook(path)
+    data = workbook["Data"]
+    bridge = workbook["Bridge"]
+    flagged = totals.loc[totals["is_flagged"], "week_start"].tolist()
+
+    dropdown_cells = [
+        data.cell(2 + offset, build_excel.FLAGGED_LIST_COLUMN) for offset in range(len(flagged))
+    ]
+    weekly_cells = [data.cell(3 + offset, 1) for offset in range(len(totals))]
+    driver_title = next(
+        row for row in range(1, data.max_row + 1) if data.cell(row, 1).value == "Drivers"
+    )
+    driver_cells = [data.cell(driver_title + 2 + offset, 1) for offset in range(len(drivers))]
+    selected = bridge["B2"]
+    cells = [selected, *dropdown_cells, *weekly_cells, *driver_cells]
+
+    assert all(cell.data_type == "d" for cell in cells)
+    assert all(type(cell.value) is type(selected.value) for cell in cells)
+    assert all(cell.number_format == "yyyy-mm-dd" for cell in cells)
+
+    dropdown = [cell.value for cell in dropdown_cells]
+    weekly = {cell.value for cell in weekly_cells}
+    driver_weeks = {cell.value for cell in driver_cells}
+    assert dropdown == [pd.Timestamp(week).to_pydatetime() for week in flagged]
+    assert set(dropdown) <= weekly
+    assert set(dropdown) <= driver_weeks
+
+
+def test_python_bridge_matches_every_flagged_week():
+    totals = pd.read_parquet(DATA_DIR / "weekly_total.parquet")
+    drivers = pd.read_parquet(DATA_DIR / "drivers.parquet")
+    flagged = totals.loc[totals["is_flagged"], "week_start"].tolist()
+    assert flagged
+
+    for week in flagged:
+        values = _bridge_values(totals, drivers, week)
+        assert values["check"] == pytest.approx(0.0, abs=1e-6)
+        assert sum(values["split"].values()) == pytest.approx(values["driver_one"], abs=1e-6)
+        assert values["driver_count"] >= 1
+
+    values = _bridge_values(totals, drivers, "2001-02-26")
+    assert values["expected"] == pytest.approx(24_007_685, abs=1)
+    assert values["driver_one"] == pytest.approx(-3_338_721.75, abs=0.01)
+    assert values["all_other"] == pytest.approx(-1_834_511, abs=1)
+    assert values["actual"] == pytest.approx(18_834_452, abs=1)
+    assert values["check"] == pytest.approx(0.0, abs=1e-6)
+    assert values["driver_count"] == 3
+    assert values["ranks"] == [1, 2, 3]
+
+
+def test_formulas_have_no_text_date_comparisons(tmp_path):
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(_weekly_total(), _drivers(), path)
+
+    workbook = load_workbook(path)
+    bridge = workbook["Bridge"]
+    for cell in _formula_cells(workbook):
+        formula = cell.value
+        assert re.search(r"\d{4}-\d{2}-\d{2}", formula) is None
+        assert "TEXT(" not in formula.upper()
+        assert "DATEVALUE(" not in formula.upper()
+
+    for address in ("B3", "B5", "B6", "B8", "B12", "B15", "A20", "B20", "C20"):
+        assert "$B$2" in bridge[address].value
+    assert bridge["B3"].value == (
+        '=IF(IFERROR(MATCH($B$2,Data!$A$3:$A$4,0),0)>0,"OK","WEEK NOT FOUND")'
+    )
+    assert bridge["B9"].value == '=IF($B$3<>"OK","WEEK NOT FOUND",B5+B6+B7-B8)'
 
 
 def test_all_drivers_table_filters_rows_to_the_selected_week(tmp_path):
@@ -566,9 +671,36 @@ def test_libreoffice_recalculates_the_check_cell_if_available(tmp_path, weekly_t
         timeout=120,
     )
     workbook = load_workbook(output_dir / path.name, data_only=True)
-    check = workbook["Bridge"]["B9"].value
+    bridge = workbook["Bridge"]
+    assert bridge["B3"].value == "OK"
+    check = bridge["B9"].value
     assert check is not None
     assert abs(check) < 1e-6
+
+
+def test_libreoffice_reports_week_not_found_if_available(tmp_path):
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        pytest.skip("LibreOffice (soffice) not available; error formulas checked as strings")
+
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(_weekly_total(), _drivers(), path)
+    workbook = load_workbook(path)
+    workbook["Bridge"]["B2"] = datetime(1999, 1, 4)
+    workbook.save(path)
+
+    output_dir = tmp_path / "recalc"
+    output_dir.mkdir()
+    subprocess.run(  # noqa: S603 - fixed local LibreOffice binary and paths
+        [soffice, "--headless", "--convert-to", "xlsx", "--outdir", str(output_dir), str(path)],
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    recalculated = load_workbook(output_dir / path.name, data_only=True)["Bridge"]
+    assert recalculated["B3"].value == "WEEK NOT FOUND"
+    assert recalculated["B5"].value == "WEEK NOT FOUND"
+    assert recalculated["B9"].value == "WEEK NOT FOUND"
 
 
 def test_manifest_includes_committed_csvs_with_row_counts(tmp_path):
@@ -614,7 +746,9 @@ def test_cell_value_handles_numpy_scalars_and_na():
     assert build_excel._cell_value(np.nan) is None
     assert build_excel._cell_value(pd.NA) is None
     assert build_excel._cell_value(None) is None
-    assert build_excel._cell_value(pd.Timestamp("2020-01-06")) == "2020-01-06"
+    assert build_excel._cell_value(pd.Timestamp("2020-01-06")) == datetime(2020, 1, 6).date()
+    assert build_excel._cell_value(datetime(2020, 1, 6, 12, 0)) == datetime(2020, 1, 6).date()
+    assert build_excel._cell_value(datetime(2020, 1, 6).date()) == datetime(2020, 1, 6).date()
 
 
 def test_export_csv_main_prints_written_paths(tmp_path, monkeypatch, capsys):
