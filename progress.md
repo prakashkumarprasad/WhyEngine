@@ -10,7 +10,7 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 - Databricks catalog.schema: `workspace.whyengine` (target, confirmed 2026-12-06); source (read-only) `samples.tpcds_sf1`
 - How pipeline code reaches Databricks (Git folder, or uploaded to workspace and added to sys.path): Stage 1 notebooks are self-contained; Stage 2 notebooks set `REPO_ROOT` on `sys.path` and import `pipeline.transforms` (Decision D15). The human sets `REPO_ROOT` to the Databricks repo path.
 - Dependency groups: `requirements.txt` (runtime), `requirements-dev.txt` (local/CI non-spark), `requirements-spark.txt` (CI Spark job only).
-- LLM provider and model (if used): pending Stage 9
+- LLM provider and model (if used): Groq OpenAI-compatible endpoint, `llama-3.1-8b-instant` (opt-in via `--llm`; template is the default, D33)
 
 ## Stage status
 | Stage | Status | Commit | Verification command(s) |
@@ -25,6 +25,7 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 | 7 | Done (local) | stage 7: batch runner | `pytest tests/test_run.py`; `pytest -m "not spark"`; `pytest -m data` |
 | 8 | Done (local) | stage 8: validation | `pytest tests/test_plant.py tests/test_evaluate.py`; `pytest -m "not spark"`; `pytest -m data` |
 | 9 | Done (local) | stage 9: narratives | `pytest tests/test_template.py tests/test_verify.py tests/test_llm.py tests/test_build.py`; `pytest -m "not spark"`; `pytest -m data` |
+| 10 | Done (local) | stage 10: app | `pytest tests/test_app.py --cov=app --cov-branch`; `pytest -m "not spark"`; `pytest -m data`; `streamlit run app/streamlit_app.py` (human) |
 
 ## Contracts (authoritative; change only through a Decision)
 Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TPC-DS names; add function signatures as they are built.
@@ -59,6 +60,8 @@ dict — D31); `write_validation(seeds=None, n_shocks=10, config_path=..., outpu
 atomically, then `write_manifest`); `compare_driver_to_truth(driver_dims, truth_dims) -> "exact"|"partial"|"miss"`; 
 `main()` runs reporting seeds 100-119. `scripts/make_manifest.py` now includes `*.json` with `rows: null` and 
 `verify_manifest` skips the row check when `rows` is null.
+
+Stage 10 app: `app/streamlit_app.py` is read-only and reads only C5 `weekly_total.parquet`, C6 `drivers.parquet`, C7 `narratives.json`, and C8 `validation.json`; each is checked against C4 (`bytes` + `sha256`) before loading. The four file names are fixed; `WHYENGINE_DATA_DIR` (default `data/gold/`) selects the directory for isolated tests (D35).
 
 ### Stage 1 verified source columns (`samples.tpcds_sf1`, Spark 4.2.0)
 | Source table | Columns copied to Bronze | Types |
@@ -106,6 +109,8 @@ atomically, then `write_manifest`); `compare_driver_to_truth(driver_dims, truth_
 | D31 | 8 | Move `runtime_seconds` out of `validation.json` (C8): `run_validation` logs the total runtime and C8 stores only deterministic fields (parameters, seeds, metrics, breakdowns, targets, per_seed). This keeps C8 byte-identical across re-runs so the manifest no longer churns; it amends the C8 description that said "runtime". | Re-runs must not dirty `data/gold/MANIFEST.json`; the measured runtime is still recorded in `docs/validation.md` and the command log. | Keeping runtime in the hashed file (every run changes bytes/hash); excluding `validation.json` from C4 (Stage 10 needs to hash-check it). |
 | D32 | 8 | Data JSON is written with explicit LF (`newline="\n"`) and `.gitattributes` pins `data/gold/*.json` to `text eol=lf` (`*.parquet binary`). | Windows CRLF made the worktree `validation.json` 11,127 bytes while the Git blob/Linux checkout was 10,734, so CI's `verify_manifest` failed on size. Pinning LF makes the manifest hash the exact bytes every platform checks out. | Relying on `core.autocrlf` (platform-dependent); marking JSON binary (keeps mixed CRLF in history); excluding JSON from the manifest. |
 | D33 | 9 | Ship the **template only** by default; LLM wording is opt-in via `--llm`. HTTP client is `requests` to the Groq OpenAI-compatible endpoint (`CHAT_URL` constant, model `llama-3.1-8b-instant` overridable via `LLM_MODEL`); key only from `LLM_API_KEY`, never printed/logged/stored; at most 3 retries on network/HTTP 429 with exponential backoff, no retry on 401/403; LLM output accepted iff `verify.numbers_ok`; results cached by `sha256(inputs + model + prompt version)`. | The human must compare template vs LLM output (`python -m narrate.build` vs `--llm`) and change this Decision if LLM wording is clearly better; otherwise say so in the README (AI only where helpful). | Keeping LLM on by default (would make calls on every build); recording no decision until comparison. | |
+| D34 | 10 | The app imports `altair` directly but Altair is **not** added to `requirements.txt`; the Stage 10 imports test allows `altair` as Streamlit-provided. | Appendix C lists runtime as exactly `streamlit`, `pandas`, `pyarrow` and says Altair/NumPy come with them; adding a pin would break `test_runtime_requirements_are_approved`. | Pinning `altair==6.3.0` in `requirements.txt` (violates the approved runtime set); hand-writing a Vega-Lite spec for `st.vega_lite_chart` (more code, no benefit). |
+| D35 | 10 | The app resolves its read-only data directory from `WHYENGINE_DATA_DIR` (default `data/gold/`) so `AppTest` can use isolated fixtures; every required file is still size- and hash-checked against C4 before use. | `AppTest` executes the script with no arguments and cannot monkeypatch module constants; fixtures must not overwrite the committed data. | Copying fixtures into `data/gold/` (mutates real data); importing the app module in tests (runs the page at import). |
 
 ## Numbers (measured vs budget)
 | Stage | Metric | Measured | Budget |
@@ -193,6 +198,15 @@ atomically, then `write_manifest`); `compare_driver_to_truth(driver_dims, truth_
 | 9 | Stage 9 module coverage | 99% branch (template/verify 100%, llm 95%, build 97%) | >= 90% |
 | 9 | narrative build runtime (6 flagged weeks) | 0.85 s | under 1 s |
 | 9 | narratives.json flagged weeks | 6 | equals weekly_total flagged count |
+| 10 | local `ruff format --check` / `ruff check` | 55 files formatted / 0 issues | clean |
+| 10 | local `pytest tests/test_app.py` | 15 passed (incl. one `slow` timing test) | all pass |
+| 10 | Stage 10 coverage (`app.streamlit_app`) | 100% branch (116 statements, 16 branches) | >= 90% |
+| 10 | local `pytest -m "not spark"` | 345 passed, 1 skipped, 40 Spark deselected | non-spark green |
+| 10 | local `pytest -m data` | 2 passed | manifest intact |
+| 10 | app real-data cold load / rerun (AppTest) | 3.146 s / 0.034 s | <= 10 s / <= 1 s |
+| 10 | app real-data peak memory (tracemalloc) | 60.24 MiB | < 500 MB |
+| 10 | app fixture cold / rerun / peak | 2.067 s / 0.036 s / 27.84 MiB | same budgets |
+| 10 | timeline points / flagged weeks / charts | 261 / 6 / 2 Altair charts (shape + colour) | ~260 points |
 
 ## Open issues for the human
 - Push the repo and confirm both GitHub Actions jobs are green; enable Dependabot alerts and secret scanning.
@@ -207,6 +221,8 @@ atomically, then `write_manifest`); `compare_driver_to_truth(driver_dims, truth_
 - A real-looking `LLM_API_KEY` exists in the gitignored `.env` (not committed). If that key was ever exposed outside your machine, rotate it.
 - Stage 7: on the real TPC-DS data the 6 flagged weeks / 18 drivers reflect synthetic noise; Stage 8 (planted anomalies) is what proves correctness.
 - gitleaks v8.29.1 still runs from the temp binary (not on PATH); the only working-tree finding is the gitignored `.env`.
+- Stage 10: run `streamlit run app/streamlit_app.py`; inspect three flagged weeks, narrow the browser to phone width, and confirm it is readable.
+- Stage 9/D33 still needs the human template-vs-LLM comparison; the shipped `narratives.json` is template only.
 
 ## Stage entries
 ### Stage 0 (condensed)
@@ -258,63 +274,15 @@ atomically, then `write_manifest`); `compare_driver_to_truth(driver_dims, truth_
 - Built: `engine/run.py` (`run`, `main`) + `tests/test_run.py`; `data/gold/weekly_total.parquet` (C5), `data/gold/drivers.parquet` (C6) and updated `MANIFEST.json`.
 - Tests: red 1 collection error (module missing) -> green 18 passed; coverage 97% branch on `engine/run` (only the `__main__` guard uncovered). Full non-spark 200 passed, 1 skipped; data 2 passed.
 - Verified on real data: 261 weeks, 6 flagged, 18 drivers; in-process 0.634 s. The atomic/fail-closed test leaves both old files and the manifest byte-identical.
-- Gate checklist:
-```
-Gate checklist for Stage 7
-CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (pandas/pyarrow only)  [x] C5 ruff clean  [x] C6 module size (run.py 134 lines incl. __main__)  [x] C7 no magic numbers (named constants)  [x] C8 errors/logging (logging counts/timings; SystemExit usage; exceptions propagate)
-TEST : [x] T1 red then green (1 collection error -> 18 passed)  [x] T2 every listed edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 97% branch)  [x] T6 property tests (N/A: stages 5-6)  [x] T7 regressions (full non-spark suite)  [x] T8 failure paths (missing config, path escape, write/replace cleanup, fail-closed)
-SEC  : [x] S1 secrets (no keys)  [x] S2 input validation (config via load_config; data via load_cells)  [x] S3 forbidden calls/paths (no eval/exec; outputs under the validated data directory)  [x] S4 SQL identifiers (N/A: pandas only)  [x] S5 supply chain (no new deps)  [x] S6 untrusted text (N/A: no rendering)  [x] S7 least privilege (read-only input, writes only C5/C6/C4)  [x] S8 fail closed (compute-before-write; old files untouched)  [x] S9 integrity/atomic (temp + os.replace per file; manifest last)  [x] S10 limits (reuses the < 1,000,000 row loader guard)  [x] S11 privacy (synthetic sample only)
-PERF : [x] P1 measured vs budget (0.634 s <= 30 s; peak 25.60 MiB; top-5 hotspots recorded)  [x] P2 Spark rules (N/A)  [x] P3 pandas rules (vectorized; category dims)  [x] P4 algorithms (one totals pass; align + find_drivers only per flagged week)  [x] P5 app rules (N/A)
-CTX  : [x] X1 read order  [x] X2 previous stage verified (27 + 182 + 2)  [x] X3 no silent contract change (C5/C6 as specified; signatures recorded)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size (old checklists condensed)
-Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged tree; working-tree finding is the gitignored `.env` only)  [x] pip-audit clean (no new deps)
-```
-- Handoff (max 15 lines):
-1. Stage 7 complete: `engine/run.py` with `run(config_path) -> None` and `main(argv=None)`; `tests/test_run.py` (18 tests).
-2. `run` loads config + cells, computes totals/flags, then for each flagged week calls `align_week` and `find_drivers`, adding `week_start`.
-3. Writes C5 `weekly_total.parquet` and C6 `drivers.parquet` to `config.data_file().parent` (default `data/gold/`), atomically per file, then rebuilds C4 last.
-4. Failure before the write phase (e.g. missing baseline) leaves both old files and the manifest byte-identical (tested).
-5. No flagged weeks still writes both files; drivers is empty with the exact C6 schema/dtypes.
-6. C5/C6 columns and dtypes match the contracts; dimension columns are named from config (string) with unfixed dims null.
-7. Output is sorted by week then rank; ranks are contiguous 1..k per week; reruns give identical content.
-8. Works with a 2-dimension test config; a missing config raises `FileNotFoundError`; a data path escaping the repo raises `ValueError`.
-9. Real run: 261 weeks, 6 flagged, 18 drivers, 0.634 s in-process; profiled clean run 1.406 s (tracemalloc on), peak 25.60 MiB.
-10. cProfile top 5 (cumtime): `find_drivers` 0.754 s, `_build_candidates` 0.277 s, pandas `_get_indexer_strict` 0.177 s, `decompose` 0.174 s, `load_cells` 0.169 s; under budget, no optimization needed.
-11. Files: `weekly_total.parquet` 19,977 B / 261 rows; `drivers.parquet` 10,295 B / 18 rows; manifest hash/rows/bytes exact.
-12. Decisions D26 (output dir + staging/manifest-last) and D27 (logging + thin CLI) recorded.
-13. Run: `python -m engine.run config/retail.yaml`; `pytest tests/test_run.py --cov=engine.run --cov-branch`; `pytest -m "not spark"`; `pytest -m data`.
-14. On real TPC-DS data the flagged weeks are synthetic noise; Stage 8 is what proves correctness.
-15. Next stage is Stage 8 (planted-anomaly validation); do not start it in this session.
+- Gate checklist: all applicable IDs ticked (CODE, TEST, SEC, PERF, CTX, Final); full checklist was here before Stage 10 condensation.
+- Handoff (condensed): `run(config_path) -> None`/`main(argv=None)` load config+cells, flag weeks, align+find drivers per flagged week, write C5/C6 atomically then C4 last; pre-write failures leave both files and manifest byte-identical; no flagged weeks still writes both files with the C6 schema. Real: 261 weeks/6 flagged/18 drivers in 0.634 s; profiled 1.406 s/25.60 MiB; cProfile top `find_drivers` 0.754 s. D26/D27. Next was Stage 8.
 
 ### Stage 8
 - Built: `validation/plant.py` (`plant_shocks`: last-52-week windows, 3-week non-overlapping shocks with >=1 empty week, 3 shock types, random-depth slice with documented depth fallback, input never mutated, full-dimension truth); `validation/evaluate.py` (`evaluate_shocks`, detection recall, exact/partial/top-3 attribution, faithful naive baseline, per-type/depth/size breakdowns with nulls for empty buckets, `run_validation`, atomic `write_validation`, `main`); `tests/test_plant.py` (22) and `tests/test_evaluate.py` (28); `data/gold/validation.json` (C8); `docs/validation.md`; extended `scripts/make_manifest.py` to include `*.json` (D29).
 - Tests: written first; red on the first evaluate run (2 naive known-answer tests failed because the aggregate slice outranked the single channel; fixed the test expectation, not the code) then green. 22 + 28 passed; Stage 8 coverage 96% (evaluate 96%, plant 95%). Full non-spark 253 passed, 1 skipped, 40 Spark deselected; data 2 passed. CI then caught a CRLF/LF mismatch on `validation.json` (Windows worktree vs Linux checkout); fixed with `.gitattributes` (`data/gold/*.json text eol=lf`, `*.parquet binary`) and explicit LF writes (D32); the committed blob bytes now equal the manifest (`10734`, sha256 match).
 - Verified (seeds 100-119, 200 shocks; seeds 0-9 only for tuning): attribution top-3 **0.899** (met >=0.8), false-alarm **3.59%** (met <=5%), engine barely beats naive (+0.0017), detection recall **0.150** (MISSED target 0.9). The 3.5-sigma threshold is ~23% of total revenue on this noisy data (measured: a 23.7% store drop on 2002-06-03 gives z=-3.42, not flagged), so only the largest channel shocks flag; recall rises with size (5-10%: 0.05, 10-100%: 0.21) and attribution is 0.99 for the largest bucket. Tuning z=3.0 lifted recall to 0.203 but false-alarm to 4.79% and still missed, so config kept at z=3.5. All shocks are depth 1 because depth>=2 slices are <15% share (D28). Decision D30 accepts the recall miss, keeps z=3.5, and reports the target as MISSED (target not edited). After seeing the seeds 100-119 numbers, only docs/progress/tests changed to raise coverage and record the decision; config, `engine/`, and the evaluation/metric code were not changed (metrics reproduce identically on re-run; only runtime differed, now removed from C8 via D31).
-- Gate checklist:
-```
-Gate checklist for Stage 8
-CODE : [x] C1 minimal  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (numpy/pandas only)  [x] C5 ruff clean  [x] C6 module size (plant ~230, evaluate ~465 cohesive lines)  [x] C7 no magic numbers (named constants)  [x] C8 errors/logging (ValueError validation; logging in main)
-TEST : [x] T1 red then green (2 failed -> 50 passed)  [x] T2 every listed edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened (tests only added)  [x] T5 coverage >= 90% (value: 96%)  [x] T6 property tests (N/A: stages 5-6)  [x] T7 regressions (full non-spark 253)  [x] T8 failure paths (invalid seed/share/factor ranges, no slice meets share, atomic JSON cleanup, default reporting seeds)
-SEC  : [x] S1 secrets (no keys)  [x] S2 input validation (seed int, n_shocks>0, share in (0,1], factor ranges)  [x] S3 forbidden calls/paths (no eval/exec/shell; JSON under data dir)  [x] S4 SQL identifiers (N/A: pandas)  [x] S5 supply chain (no new deps)  [x] S6 untrusted text (N/A: no rendering)  [x] S7 least privilege (reads cells, writes only C8 + C4)  [x] S8 fail closed (raises before writes)  [x] S9 integrity/atomic (JSON temp + os.replace; manifest last)  [x] S10 limits (reuses loader < 1,000,000 guard)  [x] S11 privacy (synthetic sample only)
-PERF : [x] P1 measured vs budget (runtime logged: ~4-7 s/seed <= 15 s; 83-148 s/20 seeds <= 300 s)  [x] P2 Spark rules (N/A)  [x] P3 pandas rules (vectorized groupby; Parquet loaded once)  [x] P4 algorithms (per-week alignment; naive adds one alignment; within budget)  [x] P5 app rules (N/A)
-CTX  : [x] X1 read order  [x] X2 previous stage verified (Stage 7: 18 + 200 + 2)  [x] X3 no silent contract change (C8 added; C8 runtime-out via D31; C4 extended via D29; signatures recorded)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size (condensed)
-Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged tree; working-tree finding is the gitignored `.env` only)  [x] pip-audit clean (no new deps)
-```
-- Handoff (max 15 lines):
-1. Stage 8 complete: `validation/plant.py`, `validation/evaluate.py`, 50 tests, `data/gold/validation.json` (C8), `docs/validation.md`; `scripts/make_manifest.py` now includes `*.json`.
-2. `plant_shocks(cells, config, seed, n_shocks=10, ...)` returns `(shocked_cells, truth)`; input never mutated; windows are 3 consecutive weeks inside the last 52 full weeks, non-overlapping with >=1 gap.
-3. Types: volume_drop (units+revenue x0.5-0.7), price_cut (revenue x0.75-0.9), volume_surge (units+revenue x1.2-1.5); truth carries weeks, all-dimension slice (None unfixed), type, factor, expected_total_impact_pct.
-4. `min_planted_share = 0.15` (D28); depth>=2 slices are <15% so the sampler falls back to channel-level depth 1 for every shock (documented).
-5. `evaluate_shocks(...)` returns detection recall, exact/partial/top-3 attribution, naive attribution, false-alarm rate, and by-type/depth/size breakdowns (null for empty buckets).
-6. Naive baseline = same candidates ranked by abs(actual-baseline), g=1, no pruning (D-faithful); engine must beat it.
-7. Reporting seeds 100-119 (200 shocks): attribution 0.899, false-alarm 3.59%, naive 0.897, detection recall 0.150 (missed 0.9).
-8. Recall miss is a noise floor, not a bug: 3.5-sigma ~= 23% of total; recall rises with shock size; attribution 0.99 for the >=10% bucket. Documented in `docs/validation.md`.
-9. Tuning (seeds 0-9 only): z=3.0 gives recall 0.203 / false-alarm 4.79%; kept z=3.5.
-10. `run_validation(config_path, seeds, n_shocks)` aggregates parameters/seeds/metrics/breakdowns/targets/per-seed; total runtime is logged (D31); `write_validation()` runs seeds 100-119, writes deterministic C8 atomically, refreshes C4.
-11. `python -m validation.evaluate` reproduces `validation.json` byte-for-byte on re-run (runtime ~4-7 s/seed, 83-148 s/20 seeds, logged only).
-12. C4 includes `validation.json` with `"rows": null`; `verify_manifest` skips the row check for JSON (D29); C8 has no volatile fields (D31) and `.gitattributes` pins `data/gold/*.json` to LF (D32), so re-runs and Linux checkouts do not churn the manifest. D30 accepts the recall miss and keeps z=3.5 (target 0.9 stays visible and is reported MISSED, not edited).
-13. Run: `pytest tests/test_plant.py tests/test_evaluate.py --cov=validation.plant --cov=validation.evaluate --cov-branch`; `pytest -m "not spark"`; `pytest -m data`.
-14. Coverage 96%; ruff 45 files clean; pip-audit clean; gitleaks clean on the staged tree.
-15. Next stage is Stage 9 (narratives); do not start it in this session.
+- Gate checklist: all applicable IDs ticked (CODE, TEST, SEC, PERF, CTX, Final); full checklist was here before Stage 10 condensation.
+- Handoff (condensed): `plant_shocks`/`evaluate_shocks`/`run_validation`/`write_validation`; 3-week non-overlapping channel-level shocks with `min_planted_share=0.15` (D28); seeds 100-119 give attribution 0.899, false-alarm 3.59%, naive 0.897, recall 0.150 (target 0.9 MISSED, accepted by D30); z stayed 3.5. C8 is deterministic (D31), JSON is LF (D32), C4 includes JSON (D29). Next was Stage 9.
 
 ### Stage 9 (condensed)
 - Built: `narrate/template.py`, `verify.py`, `llm.py`, `build.py` (`python -m narrate.build [--llm]`), `data/gold/narratives.json` (C7), and `tests/test_template.py`, `tests/test_verify.py`, `tests/test_llm.py`, `tests/test_build.py`. The deterministic template is always produced; the LLM only rewords pre-formatted strings and is accepted iff `verify.numbers_ok` passes; cache key is `sha256(inputs + model + prompt version)`. The key comes only from `LLM_API_KEY` and is never printed, logged or stored. All HTTP is mocked in tests.
@@ -328,3 +296,35 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks c
   3. LLM build: `$env:LLM_API_KEY="..."` then `python -m narrate.build --llm` (model via `$env:LLM_MODEL=...`).
   4. Compare outputs: copy `data/gold/narratives.json` aside, run both builds, and diff `text` per week; `source` shows `template` vs `llm`.
   5. If LLM wording is clearly better, flip Decision D33; otherwise keep template only and say so in the README (AI only where helpful).
+
+### Stage 10
+- Built: `app/streamlit_app.py` (read-only page: title/sentence/notice; Altair timeline with flagged weeks by colour **and** shape plus tooltips; newest-first flagged-week select box; actual/expected/gap/gap-% metrics; narrative as `st.text`; driver table with overlap caption; rank-1 price/volume/mix/new-lost bar chart; validation numbers + limitations; "How it works" and "Limitations" expanders). Loads only C5-C8 with `st.cache_data`, verifies C4 `bytes`+`sha256` first, and shows one generic message on any load failure. `tests/test_app.py` (15 tests: 11 non-slow + 4 fixtures + 1 `slow` timing/memory).
+- Tests: red 12 failed (app missing) -> green 15; coverage 100% branch (116 statements, 16 branches). Full non-spark 345 passed, 1 skipped, 40 Spark deselected; data 2 passed. Fixtures cover empty data, each missing file, corrupted manifest, hostile `<script>`/markdown/link narrative, malformed validation entry, missing narrative key, and a week with fewer than `top_k` drivers; static tests cover forbidden widgets/HTML and imports vs requirements (D34).
+- Verified locally with AppTest: real data cold 3.146 s, rerun 0.034 s, peak 60.24 MiB; fixture cold 2.067 s, rerun 0.036 s, peak 27.84 MiB; 261 timeline points, 6 flagged weeks, 2 Altair charts, no exception.
+- Decisions D34 (Altair ships with Streamlit, no separate pin) and D35 (`WHYENGINE_DATA_DIR` for isolated AppTest fixtures) recorded. App is 206 physical lines / 116 statements, slightly above the ~150-line aim because of the Altair encodings; complexity is real, no speculative code.
+- Gate checklist:
+```
+Gate checklist for Stage 10
+CODE : [x] C1 minimal (116 statements; no speculative code)  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (streamlit/pandas/pyarrow; altair ships with Streamlit, D34)  [x] C5 ruff clean  [x] C6 module size (206 physical lines / 116 statements; recorded)  [x] C7 no magic numbers (named constants)  [x] C8 errors/logging (generic UI message; details only via logging)
+TEST : [x] T1 red then green (12 failed -> 15 passed)  [x] T2 every listed edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 100% branch)  [x] T6 property tests (N/A: stages 5-6)  [x] T7 regressions (full non-spark 345)  [x] T8 failure paths (missing files, bad manifest, empty data, hostile text)
+SEC  : [x] S1 secrets (none)  [x] S2 input validation (env path + C4 hash/size check)  [x] S3 forbidden calls/paths (no eval/exec/upload/write)  [x] S4 SQL identifiers (N/A: no SQL)  [x] S5 supply chain (no new pins)  [x] S6 untrusted text (narratives via st.text; no unsafe_allow_html)  [x] S7 least privilege (read-only, no uploads/free text/network)  [x] S8 fail closed (generic message, no partial section)  [x] S9 integrity (all four files hash-checked against C4)  [x] S10 limits (only small files, never weekly_cells)  [x] S11 privacy (synthetic sample only)
+PERF : [x] P1 measured vs budget (3.146 s / 0.034 s / 60.24 MiB)  [x] P2 Spark rules (N/A)  [x] P3 pandas rules (column subsets, cached load)  [x] P4 algorithms (no runtime compute beyond filtering)  [x] P5 app rules (cache_data on every load; small files only)
+CTX  : [x] X1 read order  [x] X2 previous stage verified (77 + 330 + 2)  [x] X3 no silent contract change (no data contract changed)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size (Stage 7/8 entries condensed)
+Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged tree; working-tree finding is the gitignored `.env` only)  [x] pip-audit clean (no new deps)
+```
+- Handoff (max 15 lines):
+1. Stage 10 complete: `app/streamlit_app.py` + `tests/test_app.py`; 15 tests, 100% branch coverage on `app.streamlit_app`.
+2. Reads only `weekly_total.parquet`, `drivers.parquet`, `narratives.json`, `validation.json`; verifies `bytes`+`sha256` against `MANIFEST.json` before reading.
+3. `st.cache_data` covers the whole load; `WHYENGINE_DATA_DIR` (default `data/gold/`) exists only so AppTest can use isolated fixtures (D35).
+4. Any load problem shows exactly "Data could not be loaded." and stops; details go to the logger only.
+5. No flagged weeks shows "No flagged weeks to explain." and still renders validation + expanders.
+6. Timeline: Altair line with orange diamonds for flagged weeks and blue circles otherwise, tooltips, and a caption.
+7. Select box lists flagged weeks newest first; metrics show actual, expected, gap and gap %.
+8. Narrative is rendered with `st.text`, so `<script>`, `**bold**` and markdown links stay literal.
+9. Drivers table shows ranks < `top_k` correctly and carries the overlap caption; rank-1 effects are a bar chart.
+10. Validation lines and the conservative-detection limitation are shown; "How it works" and "Limitations" expanders close the page.
+11. No `unsafe_allow_html`, uploader, text input, secrets, network import or write path; static tests enforce it (D34).
+12. Real-data AppTest: cold 3.146 s, rerun 0.034 s, peak 60.24 MiB (budgets 10 s / 1 s / 500 MB).
+13. Run: `pytest tests/test_app.py --cov=app --cov-branch`; `pytest -m "not spark"`; `pytest -m data`; then `streamlit run app/streamlit_app.py`.
+14. Human check: inspect three flagged weeks and narrow the browser to phone width; report readability.
+15. Next stage is Stage 11 (Excel/CSV/Tableau/Power BI exports); do not start it in this session.
