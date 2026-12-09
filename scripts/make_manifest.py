@@ -1,3 +1,4 @@
+import csv
 import hashlib
 import json
 import os
@@ -8,7 +9,7 @@ import pyarrow.parquet as pq
 
 MANIFEST_NAME = "MANIFEST.json"
 CHUNK_SIZE = 1024 * 1024
-DATA_SUFFIXES = (".parquet", ".json")
+DATA_SUFFIXES = (".parquet", ".json", ".csv")
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "gold"
 
 
@@ -24,6 +25,23 @@ def sha256_file(path: Path) -> str:
 def parquet_rows(path: Path) -> int:
     """Return the row count from the Parquet footer."""
     return pq.read_metadata(path).num_rows
+
+
+def csv_rows(path: Path) -> int:
+    """Return the number of data rows in a CSV file, excluding the header."""
+    with path.open("r", encoding="utf-8", newline="") as stream:
+        reader = csv.reader(stream)
+        rows = sum(1 for _ in reader)
+    return max(rows - 1, 0)
+
+
+def file_rows(path: Path) -> int | None:
+    """Return the row count for a supported file, or None when unknown."""
+    if path.suffix == ".parquet":
+        return parquet_rows(path)
+    if path.suffix == ".csv":
+        return csv_rows(path)
+    return None
 
 
 def data_files(data_dir: Path) -> list[Path]:
@@ -46,7 +64,7 @@ def build_manifest(data_dir: Path) -> dict:
 def _entry(path: Path) -> dict:
     return {
         "sha256": sha256_file(path),
-        "rows": parquet_rows(path) if path.suffix == ".parquet" else None,
+        "rows": file_rows(path),
         "bytes": path.stat().st_size,
     }
 
@@ -81,7 +99,7 @@ def verify_manifest(data_dir: Path) -> None:
             raise ValueError(f"size mismatch for {name}")
         if sha256_file(path) != entry["sha256"]:
             raise ValueError(f"hash mismatch for {name}")
-        if entry.get("rows") is not None and parquet_rows(path) != entry["rows"]:
+        if entry.get("rows") is not None and file_rows(path) != entry["rows"]:
             raise ValueError(f"row count mismatch for {name}")
 
 

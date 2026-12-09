@@ -25,7 +25,8 @@ WhyEngine: detect unusual weeks in weekly revenue (TPC-DS sample data), find dri
 | 7 | Done (local) | stage 7: batch runner | `pytest tests/test_run.py`; `pytest -m "not spark"`; `pytest -m data` |
 | 8 | Done (local) | stage 8: validation | `pytest tests/test_plant.py tests/test_evaluate.py`; `pytest -m "not spark"`; `pytest -m data` |
 | 9 | Done (local) | stage 9: narratives | `pytest tests/test_template.py tests/test_verify.py tests/test_llm.py tests/test_build.py`; `pytest -m "not spark"`; `pytest -m data` |
-| 10 | Done (local) | stage 10: app | `pytest tests/test_app.py --cov=app --cov-branch`; `pytest -m "not spark"`; `pytest -m data`; `streamlit run app/streamlit_app.py` (human) |
+| 10 | Done (human-verified) | stage 10: app | `pytest tests/test_app.py --cov=app --cov-branch`; `pytest -m "not spark"`; `pytest -m data`; `streamlit run app/streamlit_app.py` (human) |
+| 11 | Built (local); human BI build pending | stage 11: exports | `pytest tests/test_exports.py tests/test_manifest.py --cov=exports --cov=scripts.make_manifest --cov-branch`; `pytest -m "not spark"`; `pytest -m data`; `python -m exports.export_csv`; `python -m exports.build_excel`; Tableau/Power BI build (human) |
 
 ## Contracts (authoritative; change only through a Decision)
 Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TPC-DS names; add function signatures as they are built.
@@ -35,12 +36,16 @@ Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TP
 | C1 | `<catalog>.whyengine.bronze_store_sales`, `bronze_web_sales`, `bronze_catalog_sales`, `bronze_item`, `bronze_date_dim`, `bronze_customer_address` | Stage 1 | Same as source | Verified columns in "Stage 1 verified source columns" below (no `SELECT *`) |
 | C2 | `<schema>.silver_sales` | Stage 2 (built) | One cleaned sales line | `sale_date` DATE, `week_start` DATE (Monday), `channel` STRING (`store`/`web`/`catalog`), `category` STRING, `state` STRING, `units` BIGINT, `revenue` DECIMAL(18,2) |
 | C3 | `<schema>.gold_weekly_cells` and `data/gold/weekly_cells.parquet` | Stage 3 | Unique `(week_start, channel, category, state)`, full weeks only, sparse (no zero-filled rows) | `week_start` date, `channel`, `category`, `state` strings, `units` int64, `revenue` float64 |
-| C4 | `data/gold/MANIFEST.json` | Stage 3 (updated by later stages) | One entry per data file (`*.parquet`, `*.json`) | `sha256`, `bytes`, `rows` (int for parquet, `null` for JSON) |
+| C4 | `data/gold/MANIFEST.json` and `exports/MANIFEST.json` | Stage 3 (updated by later stages) | One entry per data file (`*.parquet`, `*.json`, `*.csv`) | `sha256`, `bytes`, `rows` (int for Parquet/CSV, `null` for JSON) |
 | C5 | `data/gold/weekly_total.parquet` | Stage 7 | One row per week | `week_start`, `revenue`, `units`, `baseline_revenue`, `ratio`, `growth_g`, `expected_revenue`, `anomaly`, `z_score`, `is_flagged` (NaN where history is too short) |
 | C6 | `data/gold/drivers.parquet` | Stage 7 | `(week_start, rank)`, rank 1..top_k | `week_start`, `rank`, `conditions`, one nullable column per configured dimension, `excess`, `share_of_anomaly`, `expected_value`, `actual_value`, `price_effect`, `volume_effect`, `mix_effect`, `new_lost_effect` |
 | C7 | `data/gold/narratives.json` | Stage 9 | Key = `YYYY-MM-DD` | `{"text", "source": "template"|"llm", "input_hash"}` |
 | C8 | `data/gold/validation.json` | Stage 8 | One file | parameters, seeds, metrics, breakdowns, targets, per_seed (deterministic; runtime is logged, not stored — D31) |
 | C9 | `config/retail.yaml` | Stage 4 | One file | See Stage 4 |
+| C10 | `exports/weekly_total.csv` | Stage 11 | One row per week | Same columns as C5 |
+| C11 | `exports/drivers.csv` | Stage 11 | `(week_start, rank)` | Same columns as C6 |
+| C12 | `exports/flagged_week_cells.csv` | Stage 11 | `(week_start, channel, category, state)` | `week_start`, `channel`, `category`, `state`, `expected_revenue`, `actual_revenue`, `excess` (flagged weeks only) |
+| C13 | `exports/WhyEngine_Revenue_Bridge.xlsx` | Stage 11 | Workbook | Sheets `README`, `Data`, `Bridge`; `Data` holds C5 + C6 plus a flagged-week list; `Bridge` has the week dropdown and formulas (D38) |
 
 Stage 2 signature: `pipeline/transforms.py::build_silver(store_sales, web_sales, catalog_sales, item, date_dim, customer_address) -> (silver DataFrame, report DataFrame)`. The report columns are `input_rows`, `dropped_rows_sale_date`, `dropped_rows_units`, `dropped_rows_revenue`, `dropped_rows_total`, `input_revenue`, `dropped_revenue`.
 
@@ -62,6 +67,8 @@ atomically, then `write_manifest`); `compare_driver_to_truth(driver_dims, truth_
 `verify_manifest` skips the row check when `rows` is null.
 
 Stage 10 app: `app/streamlit_app.py` is read-only and reads only C5 `weekly_total.parquet`, C6 `drivers.parquet`, C7 `narratives.json`, and C8 `validation.json`; each is checked against C4 (`bytes` + `sha256`) before loading. The four file names are fixed; `WHYENGINE_DATA_DIR` (default `data/gold/`) selects the directory for isolated tests (D35).
+
+Stage 11 exports: `exports/export_csv.py::sanitize_text(value)`, `sanitize_frame(frame)`, `write_frame_csv(frame, path) -> Path`, `build_flagged_cells(cells, weekly_total, config) -> DataFrame` (columns: time + dimensions + `expected_revenue`, `actual_revenue`, `excess`), `export_csv_files(config_path=..., output_dir=None) -> list[Path]` (writes C10 `weekly_total.csv`, C11 `drivers.csv`, C12 `flagged_week_cells.csv`, then `exports/MANIFEST.json`); `exports/build_excel.py::write_workbook(weekly_total, drivers, path) -> Path` (C13). C10/C11 match C5/C6 rows and columns; C12 has one row per cell for flagged weeks only. C4 now includes CSV with integer `rows` (`file_rows` uses `csv.reader`); `verify_manifest` checks CSV row counts. `exports/MANIFEST.json` covers the three CSVs only; the workbook is not hashed.
 
 ### Stage 1 verified source columns (`samples.tpcds_sf1`, Spark 4.2.0)
 | Source table | Columns copied to Bronze | Types |
@@ -111,6 +118,9 @@ Stage 10 app: `app/streamlit_app.py` is read-only and reads only C5 `weekly_tota
 | D33 | 9 | Ship the **template only** by default; LLM wording is opt-in via `--llm`. HTTP client is `requests` to the Groq OpenAI-compatible endpoint (`CHAT_URL` constant, model `llama-3.1-8b-instant` overridable via `LLM_MODEL`); key only from `LLM_API_KEY`, never printed/logged/stored; at most 3 retries on network/HTTP 429 with exponential backoff, no retry on 401/403; LLM output accepted iff `verify.numbers_ok`; results cached by `sha256(inputs + model + prompt version)`. | The human must compare template vs LLM output (`python -m narrate.build` vs `--llm`) and change this Decision if LLM wording is clearly better; otherwise say so in the README (AI only where helpful). | Keeping LLM on by default (would make calls on every build); recording no decision until comparison. | |
 | D34 | 10 | The app imports `altair` directly but Altair is **not** added to `requirements.txt`; the Stage 10 imports test allows `altair` as Streamlit-provided. | Appendix C lists runtime as exactly `streamlit`, `pandas`, `pyarrow` and says Altair/NumPy come with them; adding a pin would break `test_runtime_requirements_are_approved`. | Pinning `altair==6.3.0` in `requirements.txt` (violates the approved runtime set); hand-writing a Vega-Lite spec for `st.vega_lite_chart` (more code, no benefit). |
 | D35 | 10 | The app resolves its read-only data directory from `WHYENGINE_DATA_DIR` (default `data/gold/`) so `AppTest` can use isolated fixtures; every required file is still size- and hash-checked against C4 before use. | `AppTest` executes the script with no arguments and cannot monkeypatch module constants; fixtures must not overwrite the committed data. | Copying fixtures into `data/gold/` (mutates real data); importing the app module in tests (runs the page at import). |
+| D36 | 10 | Human confirmed keeping the **template** narratives (D33). LLM wording was tested as an opt-in only and is not shipped by default; `python -m narrate.build --llm` remains available and still gates output through `verify.numbers_ok`. README states this. | The human compared the outputs and did not find LLM wording clearly better; template-only keeps the shipped artifact deterministic, free and secret-free. | Shipping LLM wording by default; removing the `--llm` path entirely (loses the tested, number-checked option). |
+| D37 | 11 | Extend C4 to committed `exports/*.csv`: `DATA_SUFFIXES = (".parquet", ".json", ".csv")`, `file_rows` counts CSV data rows with `csv.reader`, `verify_manifest` checks CSV rows, and `.gitattributes` pins `exports/*.csv` to LF and `exports/*.xlsx` to binary. `exports/MANIFEST.json` covers the three CSVs (not the workbook). | Stage 11 requires the manifest updated for committed CSVs; D19 said the CSV stage must extend it. LF keeps `sha256`/`bytes` identical on Windows and Linux (the Stage 8 CRLF failure), and binary protects the workbook. | Leaving CSV out (Stage 12's all-data-files check would fail); recording `rows: null` for CSV (weakens the integrity check); relying on `core.autocrlf`. |
+| D38 | 11 | The Excel `Data` sheet stores the full C5 weekly table and full C6 drivers table, plus a flagged-week list in column L that feeds the `Bridge` dropdown. Bridge lookups use `INDEX`/`MATCH`/`SUMIFS` over the full weekly range. | The Stage 11 edge case says the `Data` sheet must match the Parquet/CSV; keeping the full tables makes that true while column L still exposes only flagged weeks for selection. The workbook stays 34 KB, far under the 1 MB limit. | A flagged-only weekly table (would not match `weekly_total.parquet`/CSV); dynamic-array/FILTER formulas (forbidden by Stage 11). |
 
 ## Numbers (measured vs budget)
 | Stage | Metric | Measured | Budget |
@@ -207,8 +217,20 @@ Stage 10 app: `app/streamlit_app.py` is read-only and reads only C5 `weekly_tota
 | 10 | app real-data peak memory (tracemalloc) | 60.24 MiB | < 500 MB |
 | 10 | app fixture cold / rerun / peak | 2.067 s / 0.036 s / 27.84 MiB | same budgets |
 | 10 | timeline points / flagged weeks / charts | 261 / 6 / 2 Altair charts (shape + colour) | ~260 points |
+| 10 | human check | app runs; 3 flagged weeks match `drivers.parquet`; phone width readable; generic missing-file message | pass |
+| 11 | local `ruff format --check` / `ruff check` | 59 files formatted / 0 issues | clean |
+| 11 | local `pytest tests/test_exports.py tests/test_manifest.py` | 30 passed, 1 skipped (LibreOffice absent); Stage 11 coverage 98% total (build_excel 99%, export_csv 98%, manifest 97%) | all pass; >= 90% |
+| 11 | local `pytest -m "not spark"` | 364 passed, 2 skipped, 40 Spark deselected | non-spark green |
+| 11 | local `pytest -m data` | 2 passed | manifest intact |
+| 11 | committed CSVs | weekly_total 261 rows/10 cols/31,208 B; drivers 18/14/3,412 B; flagged_week_cells 8,730/7/611,599 B | match C5/C6; flagged only |
+| 11 | per-week excess vs anomaly, all 6 flagged weeks | equal within 1e-6 relative (largest 16,595,717.01) | exact property |
+| 11 | workbook | 33,676 B; 3 visible sheets; 1 chart (2 series, base no-fill); dropdown `Data!$L$2:$L$7`; no external links/macros; no INDIRECT/OFFSET; check formula `=B5+B6+B7-B8` | < 1 MB; all checks pass |
+| 11 | export runtime | CSV 1.117 s; Excel 1.002 s | < 10 s each |
+| 11 | LibreOffice recalc | not installed; test skipped with reason; Python check cell = 0.0 | 0 |
+| 11 | human BI build | pending: Tableau Public URL and Power BI screenshots | record in Stage 12 |
 
 ## Open issues for the human
+- Build the Tableau Public dashboard and Power BI report from `docs/dashboard_specs.md`; paste the Tableau URL and save Power BI screenshots in `docs/img/` for Stage 12.
 - Push the repo and confirm both GitHub Actions jobs are green; enable Dependabot alerts and secret scanning.
 - CI `spark-tests` still needs confirmation: it now covers 40 Spark tests (27 Silver + 13 Gold) with PySpark 4.2.0/Java 17 and 90% coverage on `pipeline.transforms`. Paste the result.
 - Stage 2 and Stage 3 Databricks builds are verified: C2, C3, the Volume Parquet and the manifest all exist; rows and revenue reconcile.
@@ -221,8 +243,6 @@ Stage 10 app: `app/streamlit_app.py` is read-only and reads only C5 `weekly_tota
 - A real-looking `LLM_API_KEY` exists in the gitignored `.env` (not committed). If that key was ever exposed outside your machine, rotate it.
 - Stage 7: on the real TPC-DS data the 6 flagged weeks / 18 drivers reflect synthetic noise; Stage 8 (planted anomalies) is what proves correctness.
 - gitleaks v8.29.1 still runs from the temp binary (not on PATH); the only working-tree finding is the gitignored `.env`.
-- Stage 10: run `streamlit run app/streamlit_app.py`; inspect three flagged weeks, narrow the browser to phone width, and confirm it is readable.
-- Stage 9/D33 still needs the human template-vs-LLM comparison; the shipped `narratives.json` is template only.
 
 ## Stage entries
 ### Stage 0 (condensed)
@@ -297,34 +317,38 @@ Stage 10 app: `app/streamlit_app.py` is read-only and reads only C5 `weekly_tota
   4. Compare outputs: copy `data/gold/narratives.json` aside, run both builds, and diff `text` per week; `source` shows `template` vs `llm`.
   5. If LLM wording is clearly better, flip Decision D33; otherwise keep template only and say so in the README (AI only where helpful).
 
-### Stage 10
-- Built: `app/streamlit_app.py` (read-only page: title/sentence/notice; Altair timeline with flagged weeks by colour **and** shape plus tooltips; newest-first flagged-week select box; actual/expected/gap/gap-% metrics; narrative as `st.text`; driver table with overlap caption; rank-1 price/volume/mix/new-lost bar chart; validation numbers + limitations; "How it works" and "Limitations" expanders). Loads only C5-C8 with `st.cache_data`, verifies C4 `bytes`+`sha256` first, and shows one generic message on any load failure. `tests/test_app.py` (15 tests: 11 non-slow + 4 fixtures + 1 `slow` timing/memory).
-- Tests: red 12 failed (app missing) -> green 15; coverage 100% branch (116 statements, 16 branches). Full non-spark 345 passed, 1 skipped, 40 Spark deselected; data 2 passed. Fixtures cover empty data, each missing file, corrupted manifest, hostile `<script>`/markdown/link narrative, malformed validation entry, missing narrative key, and a week with fewer than `top_k` drivers; static tests cover forbidden widgets/HTML and imports vs requirements (D34).
-- Verified locally with AppTest: real data cold 3.146 s, rerun 0.034 s, peak 60.24 MiB; fixture cold 2.067 s, rerun 0.036 s, peak 27.84 MiB; 261 timeline points, 6 flagged weeks, 2 Altair charts, no exception.
-- Decisions D34 (Altair ships with Streamlit, no separate pin) and D35 (`WHYENGINE_DATA_DIR` for isolated AppTest fixtures) recorded. App is 206 physical lines / 116 statements, slightly above the ~150-line aim because of the Altair encodings; complexity is real, no speculative code.
+### Stage 10 (condensed)
+- Built: `app/streamlit_app.py` + `tests/test_app.py` (15 tests: 11 non-slow, 4 fixtures, 1 `slow` timing/memory). Read-only; loads C5-C8 with `st.cache_data` after C4 `bytes`+`sha256` checks; generic failure message; Altair timeline (shape+colour), driver table, rank-1 effects, validation/limitations; no unsafe HTML/widgets/network (D34/D35).
+- Tests: red 12 failed -> green 15; coverage 100% branch; full non-spark 345 passed, data 2 passed. AppTest real: cold 3.146 s, rerun 0.034 s, peak 60.24 MiB (fixtures 2.067/0.036/27.84); 261 points, 6 flagged, 2 charts. Human check 2026-12-09: runs; 3 flagged weeks match `drivers.parquet`; phone width readable; generic missing-file message.
+- Gate checklist: all applicable IDs ticked; full checklist was here before Stage 11 condensation.
+- Handoff (condensed): run `pytest tests/test_app.py --cov=app --cov-branch`, `pytest -m "not spark"`, `pytest -m data`, then `streamlit run app/streamlit_app.py`. `WHYENGINE_DATA_DIR` isolates fixtures; narratives are template-only (D33/D36). Next was Stage 11.
+
+### Stage 11
+- Built: `exports/export_csv.py` (formula-injection sanitizer, atomic LF CSV writes, `build_flagged_cells` via `align_week` for flagged weeks only, manifest rebuild); `exports/build_excel.py` (README/Data/Bridge; full C5+C6 in Data plus flagged-week list in L; Bridge dropdown, INDEX/MATCH/SUMIFS, Driver 1 bridge + split, all-driver overlap warning, check cell, invisible-base stacked chart); `docs/dashboard_specs.md`; generated C10-C13 and `exports/MANIFEST.json`; extended `scripts/make_manifest.py` for CSV; `.gitattributes` pins CSV LF / XLSX binary. `tests/test_exports.py` adds 20 tests (one LibreOffice skip).
+- Tests: written first (red 1 collection error) -> green 20 passed, 1 skipped. Stage 11 coverage 98% total (build_excel 99%, export_csv 98%, manifest 97%). Full non-spark 364 passed, 2 skipped, 40 Spark deselected; data 2 passed.
+- Verified real outputs: C10 261x10/31,208 B; C11 18x14/3,412 B; C12 8,730x7/611,599 B; all 6 per-week excess sums equal the anomaly within 1e-6 relative. Workbook 33,676 B, 3 visible sheets, dropdown `Data!$L$2:$L$7`, check formula `=B5+B6+B7-B8`, 1 chart (2 series, base no-fill), no external links/macros/hidden sheets/INDIRECT/OFFSET. CSV 1.117 s, Excel 1.002 s (budget <10 s each). LibreOffice absent, so the recalc test is skipped with that reason; the Python check gave 0.0.
+- Decisions D37 (C4 CSV + LF pin) and D38 (full Data sheet + flagged list) recorded. Human BI build and Tableau/Power BI links/screenshots remain for Stage 12.
 - Gate checklist:
 ```
-Gate checklist for Stage 10
-CODE : [x] C1 minimal (116 statements; no speculative code)  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps (streamlit/pandas/pyarrow; altair ships with Streamlit, D34)  [x] C5 ruff clean  [x] C6 module size (206 physical lines / 116 statements; recorded)  [x] C7 no magic numbers (named constants)  [x] C8 errors/logging (generic UI message; details only via logging)
-TEST : [x] T1 red then green (12 failed -> 15 passed)  [x] T2 every listed edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (value: 100% branch)  [x] T6 property tests (N/A: stages 5-6)  [x] T7 regressions (full non-spark 345)  [x] T8 failure paths (missing files, bad manifest, empty data, hostile text)
-SEC  : [x] S1 secrets (none)  [x] S2 input validation (env path + C4 hash/size check)  [x] S3 forbidden calls/paths (no eval/exec/upload/write)  [x] S4 SQL identifiers (N/A: no SQL)  [x] S5 supply chain (no new pins)  [x] S6 untrusted text (narratives via st.text; no unsafe_allow_html)  [x] S7 least privilege (read-only, no uploads/free text/network)  [x] S8 fail closed (generic message, no partial section)  [x] S9 integrity (all four files hash-checked against C4)  [x] S10 limits (only small files, never weekly_cells)  [x] S11 privacy (synthetic sample only)
-PERF : [x] P1 measured vs budget (3.146 s / 0.034 s / 60.24 MiB)  [x] P2 Spark rules (N/A)  [x] P3 pandas rules (column subsets, cached load)  [x] P4 algorithms (no runtime compute beyond filtering)  [x] P5 app rules (cache_data on every load; small files only)
-CTX  : [x] X1 read order  [x] X2 previous stage verified (77 + 330 + 2)  [x] X3 no silent contract change (no data contract changed)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size (Stage 7/8 entries condensed)
-Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged tree; working-tree finding is the gitignored `.env` only)  [x] pip-audit clean (no new deps)
+Gate checklist for Stage 11
+CODE : [x] C1 minimal (2 scripts + tests + spec; no new deps; openpyxl already in requirements-dev)  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps  [x] C5 ruff clean  [x] C6 module size (build_excel 176 statements; export_csv 84; recorded)  [x] C7 named constants  [x] C8 errors/logging (clear no-flagged message; atomic temp cleanup)
+TEST : [x] T1 red then green (1 collection error -> 20 passed)  [x] T2 every listed edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (exports 98-99%)  [x] T6 property tests (per-week excess == anomaly)  [x] T7 regressions (full non-spark 364)  [x] T8 failure paths (temp cleanup, no flagged weeks, fewer drivers, LibreOffice absent)
+SEC  : [x] S1 secrets (none)  [x] S2 input validation (config/loader, week alignment)  [x] S3 forbidden calls (no shell=True; fixed LibreOffice path)  [x] S4 SQL identifiers (N/A)  [x] S5 supply chain (openpyxl already pinned)  [x] S6 formula injection (single-quote prefix in CSV/Excel)  [x] S7 least privilege  [x] S8 fail closed (atomic writes, header-only empty CSV)  [x] S9 integrity (exports manifest)  [x] S10 limits (flagged weeks only; no weekly_cells collect)  [x] S11 privacy (synthetic only)
+PERF : [x] P1 measured vs budget (CSV 1.117 s, Excel 1.002 s vs 10 s)  [x] P2 Spark rules (N/A)  [x] P3 pandas rules (flagged weeks only)  [x] P4 algorithms (align_week reused)  [x] P5 app rules (N/A)
+CTX  : [x] X1 read order  [x] X2 previous stage verified (15 + 364 + 2)  [x] X3 no silent contract change (C4 extended via D37; C10-C13 added)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size (Stage 10 condensed)
+Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged; working-tree finding is the gitignored `.env` only)  [x] pip-audit clean
 ```
 - Handoff (max 15 lines):
-1. Stage 10 complete: `app/streamlit_app.py` + `tests/test_app.py`; 15 tests, 100% branch coverage on `app.streamlit_app`.
-2. Reads only `weekly_total.parquet`, `drivers.parquet`, `narratives.json`, `validation.json`; verifies `bytes`+`sha256` against `MANIFEST.json` before reading.
-3. `st.cache_data` covers the whole load; `WHYENGINE_DATA_DIR` (default `data/gold/`) exists only so AppTest can use isolated fixtures (D35).
-4. Any load problem shows exactly "Data could not be loaded." and stops; details go to the logger only.
-5. No flagged weeks shows "No flagged weeks to explain." and still renders validation + expanders.
-6. Timeline: Altair line with orange diamonds for flagged weeks and blue circles otherwise, tooltips, and a caption.
-7. Select box lists flagged weeks newest first; metrics show actual, expected, gap and gap %.
-8. Narrative is rendered with `st.text`, so `<script>`, `**bold**` and markdown links stay literal.
-9. Drivers table shows ranks < `top_k` correctly and carries the overlap caption; rank-1 effects are a bar chart.
-10. Validation lines and the conservative-detection limitation are shown; "How it works" and "Limitations" expanders close the page.
-11. No `unsafe_allow_html`, uploader, text input, secrets, network import or write path; static tests enforce it (D34).
-12. Real-data AppTest: cold 3.146 s, rerun 0.034 s, peak 60.24 MiB (budgets 10 s / 1 s / 500 MB).
-13. Run: `pytest tests/test_app.py --cov=app --cov-branch`; `pytest -m "not spark"`; `pytest -m data`; then `streamlit run app/streamlit_app.py`.
-14. Human check: inspect three flagged weeks and narrow the browser to phone width; report readability.
-15. Next stage is Stage 11 (Excel/CSV/Tableau/Power BI exports); do not start it in this session.
+1. Stage 11 code/data complete; commit `stage 11: exports`.
+2. Run `python -m exports.export_csv` then `python -m exports.build_excel`; writes the 3 CSVs, `exports/MANIFEST.json`, and the workbook.
+3. Text starting `=`, `+`, `-`, `@`, tab or CR is prefixed with `'` in CSVs and Excel; keep that prefix.
+4. C10/C11 match C5/C6; C12 is flagged weeks only and each week's excess sums to that week's anomaly.
+5. `Data` holds the full C5+C6 tables plus the flagged list in L2:L7; `Bridge!B2` is the dropdown.
+6. Bridge order: Expected, Driver 1, All other, Actual; split table; check B9 must be 0; only Driver 1 is additive; overlap warning on the all-driver table.
+7. Workbook: 34 KB, no macros/external links/hidden sheets/volatile formulas; chart uses an invisible base series.
+8. Commands: `pytest tests/test_exports.py tests/test_manifest.py --cov=exports --cov=scripts.make_manifest --cov-branch`; `pytest -m "not spark"`; `pytest -m data`.
+9. LibreOffice is absent here; the recalc test is skipped with that reason and the Python check is 0.0. Install LibreOffice and rerun to exercise the real recalc path.
+10. Build Tableau Public and Power BI from `docs/dashboard_specs.md`; Tableau Public workbooks are public; Power BI web publishing needs a paid licence (verify).
+11. Save the Tableau URL and Power BI screenshots in `docs/img/`, then paste them so Stage 12 can record them.
+12. gitleaks finds only the gitignored `.env` in the working tree; staged scan is clean; pip-audit is clean.
+13. Next stage is Stage 12 (deploy, CI hardening, README/final audit); do not start it in this session.

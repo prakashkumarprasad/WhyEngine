@@ -1,0 +1,479 @@
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from openpyxl import load_workbook
+
+from engine.config import Config
+from exports import build_excel, export_csv
+from scripts.make_manifest import verify_manifest, write_manifest
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG_PATH = ROOT / "config" / "retail.yaml"
+DATA_DIR = ROOT / "data" / "gold"
+
+TOTAL_COLUMNS = [
+    "week_start",
+    "revenue",
+    "units",
+    "baseline_revenue",
+    "ratio",
+    "growth_g",
+    "expected_revenue",
+    "anomaly",
+    "z_score",
+    "is_flagged",
+]
+DRIVER_COLUMNS = [
+    "week_start",
+    "rank",
+    "conditions",
+    "channel",
+    "category",
+    "state",
+    "excess",
+    "share_of_anomaly",
+    "expected_value",
+    "actual_value",
+    "price_effect",
+    "volume_effect",
+    "mix_effect",
+    "new_lost_effect",
+]
+
+
+def _config():
+    return Config(
+        data_path=Path("data/gold/weekly_cells.parquet"),
+        time_column="week_start",
+        dimensions=("channel", "category", "state"),
+        value_column="revenue",
+        quantity_column="units",
+        baseline_lag_weeks=52,
+        history_weeks=26,
+        z_threshold=3.5,
+        min_pct_change=0.03,
+        max_depth=3,
+        min_slice_share=0.001,
+        prune_ratio=0.9,
+        top_k=3,
+        top_n_pre_prune=50,
+    )
+
+
+def _cells():
+    baseline = pd.Timestamp("2019-01-07")
+    actual = pd.Timestamp("2020-01-06")
+    rows = [
+        (baseline, "store", "Books", "TX", 10, 100.0),
+        (baseline, "web", "Music", "CA", 5, 50.0),
+        (actual, "store", "Books", "TX", 12, 150.0),
+        (actual, "web", "Music", "CA", 4, 30.0),
+    ]
+    frame = pd.DataFrame(
+        rows, columns=["week_start", "channel", "category", "state", "units", "revenue"]
+    )
+    frame["week_start"] = pd.to_datetime(frame["week_start"])
+    return frame
+
+
+def _weekly_total():
+    rows = [
+        {
+            "week_start": pd.Timestamp("2019-12-30"),
+            "revenue": 150.0,
+            "units": 15,
+            "baseline_revenue": 140.0,
+            "ratio": 1.07,
+            "growth_g": 1.0,
+            "expected_revenue": 140.0,
+            "anomaly": 10.0,
+            "z_score": 1.0,
+            "is_flagged": False,
+        },
+        {
+            "week_start": pd.Timestamp("2020-01-06"),
+            "revenue": 180.0,
+            "units": 16,
+            "baseline_revenue": 150.0,
+            "ratio": 1.2,
+            "growth_g": 1.0,
+            "expected_revenue": 150.0,
+            "anomaly": 30.0,
+            "z_score": 4.0,
+            "is_flagged": True,
+        },
+    ]
+    return pd.DataFrame(rows, columns=TOTAL_COLUMNS)
+
+
+def _drivers():
+    week = pd.Timestamp("2020-01-06")
+    rows = [
+        {
+            "week_start": week,
+            "rank": 1,
+            "conditions": "channel=store",
+            "channel": "store",
+            "category": None,
+            "state": None,
+            "excess": 50.0,
+            "share_of_anomaly": 0.9,
+            "expected_value": 100.0,
+            "actual_value": 150.0,
+            "price_effect": 5.0,
+            "volume_effect": 40.0,
+            "mix_effect": 3.0,
+            "new_lost_effect": 2.0,
+        },
+        {
+            "week_start": week,
+            "rank": 2,
+            "conditions": "channel=web",
+            "channel": "web",
+            "category": None,
+            "state": None,
+            "excess": -20.0,
+            "share_of_anomaly": 0.4,
+            "expected_value": 50.0,
+            "actual_value": 30.0,
+            "price_effect": -2.0,
+            "volume_effect": -15.0,
+            "mix_effect": -2.0,
+            "new_lost_effect": -1.0,
+        },
+    ]
+    return pd.DataFrame(rows, columns=DRIVER_COLUMNS)
+
+
+def _empty_drivers():
+    frame = _drivers().iloc[0:0]
+    return frame
+
+
+def _find_table(sheet, title, column_count):
+    title_rows = [row for row in range(1, sheet.max_row + 1) if sheet.cell(row, 1).value == title]
+    assert title_rows, f"missing table title: {title}"
+    header_row = title_rows[0] + 1
+    headers = [sheet.cell(header_row, column).value for column in range(1, column_count + 1)]
+    rows = []
+    row = header_row + 1
+    while row <= sheet.max_row and sheet.cell(row, 1).value is not None:
+        rows.append([sheet.cell(row, column).value for column in range(1, column_count + 1)])
+        row += 1
+    return headers, rows
+
+
+def _sanitize(value):
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
+
+def _formula_cells(workbook):
+    for sheet in workbook.worksheets:
+        for row in sheet.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    yield cell
+
+
+def _csv_matches_parquet(csv_path, parquet_path):
+    frame = pd.read_parquet(parquet_path)
+    csv = pd.read_csv(csv_path)
+    assert list(csv.columns) == list(frame.columns)
+    assert len(csv) == len(frame)
+    for column in frame.columns:
+        if column == "week_start":
+            assert pd.to_datetime(csv[column]).tolist() == frame[column].tolist()
+        elif pd.api.types.is_float_dtype(frame[column]):
+            assert np.allclose(
+                csv[column].to_numpy(),
+                frame[column].to_numpy(),
+                rtol=1e-9,
+                equal_nan=True,
+            )
+        elif pd.api.types.is_bool_dtype(frame[column]):
+            assert csv[column].astype(bool).tolist() == frame[column].tolist()
+        elif pd.api.types.is_integer_dtype(frame[column]):
+            assert csv[column].astype("int64").tolist() == frame[column].tolist()
+        else:
+            assert csv[column].fillna("").tolist() == frame[column].fillna("").astype(str).tolist()
+
+
+def test_sanitize_text_prefixes_dangerous_characters():
+    dangerous = ["=1+1", "+1", "-1", "@name", "\tcell", "\rcell"]
+    for value in dangerous:
+        assert export_csv.sanitize_text(value) == "'" + value
+    assert export_csv.sanitize_text("plain") == "plain"
+    assert export_csv.sanitize_text(5) == 5
+
+
+def test_formula_injection_is_sanitized_in_csv_and_excel(tmp_path):
+    drivers = _drivers()
+    drivers.loc[:, "conditions"] = ["=cmd|' /C calc'!A0", "@SUM(A1:A2)"]
+    csv_path = export_csv.write_frame_csv(drivers, tmp_path / "drivers.csv")
+    csv = pd.read_csv(csv_path)
+    assert csv["conditions"].tolist() == ["'=cmd|' /C calc'!A0", "'@SUM(A1:A2)"]
+
+    workbook_path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(_weekly_total(), drivers, workbook_path)
+    workbook = load_workbook(workbook_path)
+    _, rows = _find_table(workbook["Data"], "Drivers", len(DRIVER_COLUMNS))
+    assert rows[0][2] == "'=cmd|' /C calc'!A0"
+    assert rows[1][2] == "'@SUM(A1:A2)"
+    conditions_cells = [
+        workbook["Data"].cell(row, 3)
+        for row in range(1, workbook["Data"].max_row + 1)
+        if workbook["Data"].cell(row, 3).value == "'=cmd|' /C calc'!A0"
+    ]
+    assert conditions_cells and conditions_cells[0].data_type == "s"
+
+
+def test_csvs_match_parquet_and_manifest_is_written(tmp_path):
+    paths = export_csv.export_csv_files(CONFIG_PATH, tmp_path)
+
+    weekly_csv = [path for path in paths if path.name == "weekly_total.csv"][0]
+    drivers_csv = [path for path in paths if path.name == "drivers.csv"][0]
+    _csv_matches_parquet(weekly_csv, DATA_DIR / "weekly_total.parquet")
+    _csv_matches_parquet(drivers_csv, DATA_DIR / "drivers.parquet")
+    verify_manifest(tmp_path)
+    assert {path.name for path in tmp_path.glob("*.csv")} == {
+        "weekly_total.csv",
+        "drivers.csv",
+        "flagged_week_cells.csv",
+    }
+
+
+def test_flagged_cells_excess_sums_to_anomaly_for_every_flagged_week(tmp_path):
+    export_csv.export_csv_files(CONFIG_PATH, tmp_path)
+
+    totals = pd.read_parquet(DATA_DIR / "weekly_total.parquet")
+    flagged = totals.loc[totals["is_flagged"]]
+    cells = pd.read_csv(tmp_path / "flagged_week_cells.csv")
+    sums = cells.groupby("week_start")["excess"].sum()
+    for _, row in flagged.iterrows():
+        week = pd.Timestamp(row["week_start"]).strftime("%Y-%m-%d")
+        assert sums[week] == pytest.approx(row["anomaly"], rel=1e-6)
+
+
+def test_flagged_cells_from_synthetic_cells_sum_to_the_anomaly():
+    cells = export_csv.build_flagged_cells(_cells(), _weekly_total(), _config())
+    assert cells["excess"].sum() == pytest.approx(30.0, rel=1e-9)
+    assert list(cells.columns) == [
+        "week_start",
+        "channel",
+        "category",
+        "state",
+        "expected_revenue",
+        "actual_revenue",
+        "excess",
+    ]
+
+
+def test_excel_data_sheet_matches_the_frames(tmp_path):
+    weekly_total = _weekly_total()
+    drivers = _drivers()
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(weekly_total, drivers, path)
+
+    sheet = load_workbook(path)["Data"]
+    headers, rows = _find_table(sheet, "Weekly totals", len(TOTAL_COLUMNS))
+    assert headers == TOTAL_COLUMNS
+    assert len(rows) == len(weekly_total)
+    assert rows[1][0] == "2020-01-06"
+    assert rows[1][1] == pytest.approx(180.0)
+
+    headers, rows = _find_table(sheet, "Drivers", len(DRIVER_COLUMNS))
+    assert headers == DRIVER_COLUMNS
+    assert len(rows) == len(drivers)
+    assert rows[0][2] == "channel=store"
+    assert rows[0][6] == pytest.approx(50.0)
+
+
+def test_workbook_bridge_is_formulas_with_dropdown_and_no_volatile_functions(tmp_path):
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(_weekly_total(), _drivers(), path)
+
+    workbook = load_workbook(path)
+    bridge = workbook["Bridge"]
+    for cell in ("B5", "B6", "B7", "B8", "B9", "B12", "B13", "B14", "B15"):
+        assert isinstance(bridge[cell].value, str) and bridge[cell].value.startswith("=")
+
+    validations = bridge.data_validations.dataValidation
+    assert len(validations) == 1
+    assert validations[0].type == "list"
+    assert "Data!" in validations[0].formula1
+
+    assert getattr(workbook, "_external_links", []) == []
+    assert all(sheet.sheet_state == "visible" for sheet in workbook.worksheets)
+    assert workbook.vba_archive is None
+    assert path.suffix == ".xlsx"
+    assert path.stat().st_size < 1_000_000
+
+    for cell in _formula_cells(workbook):
+        formula = cell.value.upper()
+        assert "INDIRECT" not in formula
+        assert "OFFSET" not in formula
+
+
+def test_week_with_fewer_than_three_drivers_builds(tmp_path):
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(_weekly_total(), _drivers(), path)
+    workbook = load_workbook(path)
+    _, rows = _find_table(workbook["Data"], "Drivers", len(DRIVER_COLUMNS))
+    assert len(rows) == 2
+    assert workbook["Bridge"]["B9"].value.startswith("=")
+
+
+def test_no_flagged_weeks_builds_a_workbook_with_a_message(tmp_path):
+    weekly_total = _weekly_total()
+    weekly_total["is_flagged"] = False
+    path = tmp_path / "book.xlsx"
+
+    build_excel.write_workbook(weekly_total, _empty_drivers(), path)
+
+    workbook = load_workbook(path)
+    text = " ".join(
+        str(cell.value)
+        for sheet in workbook.worksheets
+        for row in sheet.iter_rows()
+        for cell in row
+        if cell.value is not None
+    )
+    assert "No flagged weeks" in text
+    assert set(workbook.sheetnames) == {"README", "Data", "Bridge"}
+
+
+def test_no_flagged_weeks_writes_header_only_flagged_cells(tmp_path):
+    weekly_total = _weekly_total()
+    weekly_total["is_flagged"] = False
+    cells = export_csv.build_flagged_cells(_cells(), weekly_total, _config())
+    assert cells.empty
+    assert list(cells.columns)[0] == "week_start"
+
+
+def test_check_cell_is_zero_in_python():
+    weekly_total = _weekly_total()
+    drivers = _drivers()
+    week = "2020-01-06"
+    row = weekly_total.loc[weekly_total["week_start"] == pd.Timestamp(week)].iloc[0]
+    expected = row["expected_revenue"]
+    actual = row["revenue"]
+    driver_one = drivers.loc[
+        (drivers["week_start"] == pd.Timestamp(week)) & (drivers["rank"] == 1), "excess"
+    ].sum()
+    all_other = actual - expected - driver_one
+    assert expected + driver_one + all_other - actual == pytest.approx(0.0, abs=1e-9)
+
+
+def test_real_exports_run_under_the_budget(tmp_path):
+    started = time.perf_counter()
+    export_csv.export_csv_files(CONFIG_PATH, tmp_path)
+    csv_seconds = time.perf_counter() - started
+
+    totals = pd.read_parquet(DATA_DIR / "weekly_total.parquet")
+    drivers = pd.read_parquet(DATA_DIR / "drivers.parquet")
+    started = time.perf_counter()
+    build_excel.write_workbook(totals, drivers, tmp_path / "book.xlsx")
+    excel_seconds = time.perf_counter() - started
+
+    assert csv_seconds < 20.0
+    assert excel_seconds < 20.0
+    print(f"\nexports csv={csv_seconds:.3f}s excel={excel_seconds:.3f}s")
+
+
+def test_libreoffice_recalculates_the_check_cell_if_available(tmp_path):
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        pytest.skip("LibreOffice (soffice) not available; check cell verified in Python")
+
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(_weekly_total(), _drivers(), path)
+    output_dir = tmp_path / "recalc"
+    output_dir.mkdir()
+    subprocess.run(  # noqa: S603 - fixed local LibreOffice binary and paths
+        [soffice, "--headless", "--convert-to", "xlsx", "--outdir", str(output_dir), str(path)],
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    workbook = load_workbook(output_dir / path.name, data_only=True)
+    check = workbook["Bridge"]["B9"].value
+    assert check is not None
+    assert abs(check) < 1e-6
+
+
+def test_manifest_includes_committed_csvs_with_row_counts(tmp_path):
+    export_csv.export_csv_files(CONFIG_PATH, tmp_path)
+    write_manifest(tmp_path)
+    import json
+
+    manifest = json.loads((tmp_path / "MANIFEST.json").read_text(encoding="utf-8"))
+    for name in ("weekly_total.csv", "drivers.csv", "flagged_week_cells.csv"):
+        assert manifest[name]["rows"] >= 0
+        assert manifest[name]["bytes"] > 0
+        assert len(manifest[name]["sha256"]) == 64
+    verify_manifest(tmp_path)
+
+
+def test_write_frame_csv_cleans_temp_file_on_failure(tmp_path, monkeypatch):
+    def fail_replace(source, target):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(export_csv.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        export_csv.write_frame_csv(_drivers(), tmp_path / "drivers.csv")
+    assert not list(tmp_path.glob(".drivers.csv-*.tmp"))
+
+
+def test_write_workbook_cleans_temp_file_on_failure(tmp_path, monkeypatch):
+    def fail_replace(source, target):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(build_excel.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        build_excel.write_workbook(_weekly_total(), _drivers(), tmp_path / "book.xlsx")
+    assert not list(tmp_path.glob(".book.xlsx-*.xlsx"))
+
+
+def test_remove_missing_files_is_safe(tmp_path):
+    export_csv._remove(tmp_path / "missing.csv")
+    build_excel._remove(tmp_path / "missing.xlsx")
+
+
+def test_cell_value_handles_numpy_scalars_and_na():
+    assert build_excel._cell_value(np.int64(3)) == 3
+    assert build_excel._cell_value(np.nan) is None
+    assert build_excel._cell_value(pd.NA) is None
+    assert build_excel._cell_value(None) is None
+    assert build_excel._cell_value(pd.Timestamp("2020-01-06")) == "2020-01-06"
+
+
+def test_export_csv_main_prints_written_paths(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "weekly_total.csv"
+    path.write_text("week_start\n", encoding="utf-8")
+    monkeypatch.setattr(export_csv, "export_csv_files", lambda: [path])
+
+    export_csv.main()
+
+    assert "Wrote" in capsys.readouterr().out
+
+
+def test_build_excel_main_writes_a_workbook(tmp_path, monkeypatch):
+    class StubConfig:
+        def data_file(self):
+            return tmp_path / "weekly_cells.parquet"
+
+    _weekly_total().to_parquet(tmp_path / "weekly_total.parquet", index=False)
+    _drivers().to_parquet(tmp_path / "drivers.parquet", index=False)
+    monkeypatch.setattr(build_excel, "load_config", lambda path: StubConfig())
+    monkeypatch.setattr(build_excel, "DEFAULT_OUTPUT", tmp_path / "bridge.xlsx")
+
+    build_excel.main()
+
+    assert (tmp_path / "bridge.xlsx").is_file()

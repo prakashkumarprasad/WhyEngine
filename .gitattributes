@@ -1,2 +1,4 @@
 *.parquet binary
 data/gold/*.json text eol=lf
+exports/*.csv text eol=lf
+exports/*.xlsx binary

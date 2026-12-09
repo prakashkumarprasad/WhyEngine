@@ -1,0 +1,17 @@
+{
+  "drivers.csv": {
+    "bytes": 3412,
+    "rows": 18,
+    "sha256": "84de49e9cba03c1f60120878307cd898db43dbdacf37b43e8a4d74768a279dd4"
+  },
+  "flagged_week_cells.csv": {
+    "bytes": 611599,
+    "rows": 8730,
+    "sha256": "fcb53773deb9cf6ee8ba750291571a49aae3c508b241f02bb446bfde104f21a1"
+  },
+  "weekly_total.csv": {
+    "bytes": 31208,
+    "rows": 261,
+    "sha256": "f03e68573b577b5f85e28489b2b9520e5d11107ac811d31e954e30e265099a91"
+  }
+}
