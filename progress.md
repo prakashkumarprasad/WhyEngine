@@ -45,7 +45,7 @@ Copy of PLAN.md Section 3. Names are expected until Stage 1 verifies the real TP
 | C10 | `exports/weekly_total.csv` | Stage 11 | One row per week | Same columns as C5 |
 | C11 | `exports/drivers.csv` | Stage 11 | `(week_start, rank)` | Same columns as C6 |
 | C12 | `exports/flagged_week_cells.csv` | Stage 11 | `(week_start, channel, category, state)` | `week_start`, `channel`, `category`, `state`, `expected_revenue`, `actual_revenue`, `excess` (flagged weeks only) |
-| C13 | `exports/WhyEngine_Revenue_Bridge.xlsx` | Stage 11 | Workbook | Sheets `README`, `Data`, `Bridge`; `Data` holds C5 + C6 plus a flagged-week list; `Bridge` has the week dropdown and formulas (D38) |
+| C13 | `exports/WhyEngine_Revenue_Bridge_v2.xlsx` | Stage 11 | Workbook | Sheets `README`, `Data`, `Bridge`; `Data` holds C5 + C6 plus a flagged-week list; `Bridge` has the week dropdown, selected-week driver table, and formulas (D38, D40-D41) |
 
 Stage 2 signature: `pipeline/transforms.py::build_silver(store_sales, web_sales, catalog_sales, item, date_dim, customer_address) -> (silver DataFrame, report DataFrame)`. The report columns are `input_rows`, `dropped_rows_sale_date`, `dropped_rows_units`, `dropped_rows_revenue`, `dropped_rows_total`, `input_revenue`, `dropped_revenue`.
 
@@ -121,6 +121,9 @@ Stage 11 exports: `exports/export_csv.py::sanitize_text(value)`, `sanitize_frame
 | D36 | 10 | Human confirmed keeping the **template** narratives (D33). LLM wording was tested as an opt-in only and is not shipped by default; `python -m narrate.build --llm` remains available and still gates output through `verify.numbers_ok`. README states this. | The human compared the outputs and did not find LLM wording clearly better; template-only keeps the shipped artifact deterministic, free and secret-free. | Shipping LLM wording by default; removing the `--llm` path entirely (loses the tested, number-checked option). |
 | D37 | 11 | Extend C4 to committed `exports/*.csv`: `DATA_SUFFIXES = (".parquet", ".json", ".csv")`, `file_rows` counts CSV data rows with `csv.reader`, `verify_manifest` checks CSV rows, and `.gitattributes` pins `exports/*.csv` to LF and `exports/*.xlsx` to binary. `exports/MANIFEST.json` covers the three CSVs (not the workbook). | Stage 11 requires the manifest updated for committed CSVs; D19 said the CSV stage must extend it. LF keeps `sha256`/`bytes` identical on Windows and Linux (the Stage 8 CRLF failure), and binary protects the workbook. | Leaving CSV out (Stage 12's all-data-files check would fail); recording `rows: null` for CSV (weakens the integrity check); relying on `core.autocrlf`. |
 | D38 | 11 | The Excel `Data` sheet stores the full C5 weekly table and full C6 drivers table, plus a flagged-week list in column L that feeds the `Bridge` dropdown. Bridge lookups use `INDEX`/`MATCH`/`SUMIFS` over the full weekly range. | The Stage 11 edge case says the `Data` sheet must match the Parquet/CSV; keeping the full tables makes that true while column L still exposes only flagged weeks for selection. The workbook stays 34 KB, far under the 1 MB limit. | A flagged-only weekly table (would not match `weekly_total.parquet`/CSV); dynamic-array/FILTER formulas (forbidden by Stage 11). |
+| D39 | 11 | The bridge chart uses helper columns D:G with nonnegative `Base`/`Up`/`Down` series. Expected/Actual use base 0; Driver 1/All other use `MIN(start,end)`. Base is solid white with no border; up is blue `1170AA`, down is orange `FC7D0B`; heights are `MAX(amount,0)` and `MAX(-amount,0)`. | Google Sheets ignored the old `noFill` base series, and one signed amount in a stacked chart did not show negative weeks clearly. Solid white and separate up/down series keep every plotted value nonnegative and portable, with no volatile formulas. | `noFill` base (not portable); signed bars in a stacked chart (negative bars are misplaced); a second chart per sign (more surface area). |
+| D40 | 11 | The fixed workbook is `exports/WhyEngine_Revenue_Bridge_v2.xlsx`; the superseded `exports/WhyEngine_Revenue_Bridge.xlsx` is removed from Git and C13 points to v2. The old local file stays untracked while Excel has it open. | The human chose a new filename rather than closing the open Excel workbook, so the atomic `os.replace` on the original path could not run. One tracked workbook avoids ambiguity. | Closing Excel and keeping the original name (human declined); committing two tracked workbooks (ambiguous); writing in place while locked (fails). |
+| D41 | 11 | The "All drivers" block keeps one fixed row per driver (18 max) and uses `=IF(Data!$A$<row>=$B$2,...)` for rank/conditions/excess, so only the selected week's drivers show; the overlap warning stays. | This keeps the table formula-only, nonvolatile and portable to Excel and Google Sheets, with no macros or dynamic arrays. The user asked for the selected week only, not all weeks. | `FILTER`/dynamic arrays (not portable to older Excel/Sheets); listing every week (not requested); physically hiding rows (not dynamic without VBA). |
 
 ## Numbers (measured vs budget)
 | Stage | Metric | Measured | Budget |
@@ -219,17 +222,20 @@ Stage 11 exports: `exports/export_csv.py::sanitize_text(value)`, `sanitize_frame
 | 10 | timeline points / flagged weeks / charts | 261 / 6 / 2 Altair charts (shape + colour) | ~260 points |
 | 10 | human check | app runs; 3 flagged weeks match `drivers.parquet`; phone width readable; generic missing-file message | pass |
 | 11 | local `ruff format --check` / `ruff check` | 59 files formatted / 0 issues | clean |
-| 11 | local `pytest tests/test_exports.py tests/test_manifest.py` | 30 passed, 1 skipped (LibreOffice absent); Stage 11 coverage 98% total (build_excel 99%, export_csv 98%, manifest 97%) | all pass; >= 90% |
-| 11 | local `pytest -m "not spark"` | 364 passed, 2 skipped, 40 Spark deselected | non-spark green |
+| 11 | local `pytest tests/test_exports.py tests/test_manifest.py` | 35 passed, 2 skipped (LibreOffice absent); Stage 11 coverage 99% total (build_excel 99%, export_csv 98%, manifest 97%) | all pass; >= 90% |
+| 11 | local `pytest -m "not spark"` | 369 passed, 3 skipped, 40 Spark deselected | non-spark green |
 | 11 | local `pytest -m data` | 2 passed | manifest intact |
 | 11 | committed CSVs | weekly_total 261 rows/10 cols/31,208 B; drivers 18/14/3,412 B; flagged_week_cells 8,730/7/611,599 B | match C5/C6; flagged only |
 | 11 | per-week excess vs anomaly, all 6 flagged weeks | equal within 1e-6 relative (largest 16,595,717.01) | exact property |
-| 11 | workbook | 33,676 B; 3 visible sheets; 1 chart (2 series, base no-fill); dropdown `Data!$L$2:$L$7`; no external links/macros; no INDIRECT/OFFSET; check formula `=B5+B6+B7-B8` | < 1 MB; all checks pass |
-| 11 | export runtime | CSV 1.117 s; Excel 1.002 s | < 10 s each |
-| 11 | LibreOffice recalc | not installed; test skipped with reason; Python check cell = 0.0 | 0 |
+| 11 | workbook | 36,616 B; 3 visible sheets; 1 chart (3 series: white no-border base, blue up, orange down); dropdown `Data!$L$2:$L$7`; selected-week driver table via IF; widths/wrap/thousands formats; no external links/macros; no INDIRECT/OFFSET; check formula `=B5+B6+B7-B8` | < 1 MB; all checks pass |
+| 11 | export runtime | CSV 0.291 s warm (1.117 s cold); Excel 0.117 s warm (1.002 s cold) | < 10 s each |
+| 11 | negative-week check | fixture 150 + (-70) + (-20) - 60 = 0; real 2001-02-26 and 2001-07-30 use `B7 = B8-B5-B6`, so `B9 = 0` | 0 |
+| 11 | LibreOffice recalc | not installed; positive and negative recalc tests skipped with reason; Python check cell = 0.0 | 0 |
 | 11 | human BI build | pending: Tableau Public URL and Power BI screenshots | record in Stage 12 |
 
 ## Open issues for the human
+- Close the open Excel workbook, then delete the stale local `exports/WhyEngine_Revenue_Bridge.xlsx`; `exports/WhyEngine_Revenue_Bridge_v2.xlsx` is canonical (D40).
+- Select a negative week (2001-02-26 or 2001-07-30) in the `v2` workbook in Google Sheets and confirm `Bridge!B9 = 0`, blue/orange bars, and only that week's drivers.
 - Build the Tableau Public dashboard and Power BI report from `docs/dashboard_specs.md`; paste the Tableau URL and save Power BI screenshots in `docs/img/` for Stage 12.
 - Push the repo and confirm both GitHub Actions jobs are green; enable Dependabot alerts and secret scanning.
 - CI `spark-tests` still needs confirmation: it now covers 40 Spark tests (27 Silver + 13 Gold) with PySpark 4.2.0/Java 17 and 90% coverage on `pipeline.transforms`. Paste the result.
@@ -324,30 +330,37 @@ Stage 11 exports: `exports/export_csv.py::sanitize_text(value)`, `sanitize_frame
 - Handoff (condensed): run `pytest tests/test_app.py --cov=app --cov-branch`, `pytest -m "not spark"`, `pytest -m data`, then `streamlit run app/streamlit_app.py`. `WHYENGINE_DATA_DIR` isolates fixtures; narratives are template-only (D33/D36). Next was Stage 11.
 
 ### Stage 11
-- Built: `exports/export_csv.py` (formula-injection sanitizer, atomic LF CSV writes, `build_flagged_cells` via `align_week` for flagged weeks only, manifest rebuild); `exports/build_excel.py` (README/Data/Bridge; full C5+C6 in Data plus flagged-week list in L; Bridge dropdown, INDEX/MATCH/SUMIFS, Driver 1 bridge + split, all-driver overlap warning, check cell, invisible-base stacked chart); `docs/dashboard_specs.md`; generated C10-C13 and `exports/MANIFEST.json`; extended `scripts/make_manifest.py` for CSV; `.gitattributes` pins CSV LF / XLSX binary. `tests/test_exports.py` adds 20 tests (one LibreOffice skip).
-- Tests: written first (red 1 collection error) -> green 20 passed, 1 skipped. Stage 11 coverage 98% total (build_excel 99%, export_csv 98%, manifest 97%). Full non-spark 364 passed, 2 skipped, 40 Spark deselected; data 2 passed.
-- Verified real outputs: C10 261x10/31,208 B; C11 18x14/3,412 B; C12 8,730x7/611,599 B; all 6 per-week excess sums equal the anomaly within 1e-6 relative. Workbook 33,676 B, 3 visible sheets, dropdown `Data!$L$2:$L$7`, check formula `=B5+B6+B7-B8`, 1 chart (2 series, base no-fill), no external links/macros/hidden sheets/INDIRECT/OFFSET. CSV 1.117 s, Excel 1.002 s (budget <10 s each). LibreOffice absent, so the recalc test is skipped with that reason; the Python check gave 0.0.
-- Decisions D37 (C4 CSV + LF pin) and D38 (full Data sheet + flagged list) recorded. Human BI build and Tableau/Power BI links/screenshots remain for Stage 12.
+- Built: `exports/export_csv.py` (formula-injection sanitizer, atomic LF CSV writes, `build_flagged_cells` via `align_week` for flagged weeks only, manifest rebuild); `exports/build_excel.py` (README/Data/Bridge; full C5+C6 in Data plus flagged-week list in L; Bridge dropdown, INDEX/MATCH/SUMIFS, Driver 1 bridge + split, selected-week all-driver table with IF formulas, overlap warning, check cell, portable 3-series chart with white no-border base and blue/orange up/down, widened/wrapped columns and thousands formats); `docs/dashboard_specs.md`; generated C10-C13 (`v2` workbook) and `exports/MANIFEST.json`; extended `scripts/make_manifest.py` for CSV; `.gitattributes` pins CSV LF / XLSX binary; ignored Excel lock files. `tests/test_exports.py` has 24 tests (positive + negative LibreOffice recalc cases skip locally).
+- Tests: written first (red 1 collection error) -> green 24 passed, 2 skipped (LibreOffice absent). Stage 11 coverage 99% total (build_excel 99%, export_csv 98%, manifest 97%). Full non-spark 369 passed, 3 skipped, 40 Spark deselected; data 2 passed.
+- Verified real outputs: C10 261x10/31,208 B; C11 18x14/3,412 B; C12 8,730x7/611,599 B; all 6 per-week excess sums equal the anomaly within 1e-6 relative. Workbook v2 36,616 B, 3 visible sheets, dropdown `Data!$L$2:$L$7`, check formula `=B5+B6+B7-B8`, 1 chart (base white/no border, up `1170AA`, down `FC7D0B`, axis `#,##0`), selected-week driver table, thousands formats, no external links/macros/hidden sheets/INDIRECT/OFFSET. CSV 0.291 s warm (1.117 s cold), Excel 0.117 s warm (1.002 s cold), budget <10 s each. LibreOffice absent, so both recalc tests skip with that reason; Python checks give 0.0, including the negative fixture and real 2001-02-26/2001-07-30 formula residual.
+- Human check 2026-12-09: Google Sheets import of the positive-week workbook; bridge balances (`Bridge!B9 = 0.00`). Negative-week selection remains to be checked by the human in Google Sheets.
+- Decisions D37 (C4 CSV + LF pin), D38 (full Data sheet + flagged list), D39 (portable 3-series negative chart), D40 (`v2` filename while original is locked), and D41 (selected-week IF table) recorded. Human BI build and Tableau/Power BI links/screenshots remain for Stage 12.
 - Gate checklist:
 ```
 Gate checklist for Stage 11
-CODE : [x] C1 minimal (2 scripts + tests + spec; no new deps; openpyxl already in requirements-dev)  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps  [x] C5 ruff clean  [x] C6 module size (build_excel 176 statements; export_csv 84; recorded)  [x] C7 named constants  [x] C8 errors/logging (clear no-flagged message; atomic temp cleanup)
-TEST : [x] T1 red then green (1 collection error -> 20 passed)  [x] T2 every listed edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (exports 98-99%)  [x] T6 property tests (per-week excess == anomaly)  [x] T7 regressions (full non-spark 364)  [x] T8 failure paths (temp cleanup, no flagged weeks, fewer drivers, LibreOffice absent)
+CODE : [x] C1 minimal (2 scripts + tests + spec; no new deps; openpyxl already in requirements-dev)  [x] C2 readable  [x] C3 no dead code  [x] C4 approved deps  [x] C5 ruff clean  [x] C6 module size (build_excel 227 statements; export_csv 84; recorded)  [x] C7 named constants  [x] C8 errors/logging (clear no-flagged message; atomic temp cleanup)
+TEST : [x] T1 red then green (1 collection error -> 24 passed, 2 skipped)  [x] T2 every listed edge case covered  [x] T3 deterministic/fast  [x] T4 nothing weakened  [x] T5 coverage >= 90% (exports 98-99%)  [x] T6 property tests (per-week excess == anomaly; negative check = 0)  [x] T7 regressions (full non-spark 369)  [x] T8 failure paths (temp cleanup, no flagged weeks, fewer drivers, LibreOffice absent)
 SEC  : [x] S1 secrets (none)  [x] S2 input validation (config/loader, week alignment)  [x] S3 forbidden calls (no shell=True; fixed LibreOffice path)  [x] S4 SQL identifiers (N/A)  [x] S5 supply chain (openpyxl already pinned)  [x] S6 formula injection (single-quote prefix in CSV/Excel)  [x] S7 least privilege  [x] S8 fail closed (atomic writes, header-only empty CSV)  [x] S9 integrity (exports manifest)  [x] S10 limits (flagged weeks only; no weekly_cells collect)  [x] S11 privacy (synthetic only)
-PERF : [x] P1 measured vs budget (CSV 1.117 s, Excel 1.002 s vs 10 s)  [x] P2 Spark rules (N/A)  [x] P3 pandas rules (flagged weeks only)  [x] P4 algorithms (align_week reused)  [x] P5 app rules (N/A)
-CTX  : [x] X1 read order  [x] X2 previous stage verified (15 + 364 + 2)  [x] X3 no silent contract change (C4 extended via D37; C10-C13 added)  [x] X4 asked when unsure (N/A)  [x] X5 handoff + commit  [x] X6 progress.md size (Stage 10 condensed)
+PERF : [x] P1 measured vs budget (CSV 0.291/1.117 s, Excel 0.117/1.002 s warm/cold vs 10 s)  [x] P2 Spark rules (N/A)  [x] P3 pandas rules (flagged weeks only)  [x] P4 algorithms (align_week reused)  [x] P5 app rules (N/A)
+CTX  : [x] X1 read order  [x] X2 previous stage verified (15 + 369 + 2)  [x] X3 no silent contract change (C4 extended via D37; C10-C13 added; C13 renamed via D40)  [x] X4 asked when unsure (filename choice D40)  [x] X5 handoff + commit  [x] X6 progress.md size (Stage 10 condensed)
 Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks clean (staged; working-tree finding is the gitignored `.env` only)  [x] pip-audit clean
 ```
 - Handoff (max 15 lines):
-1. Stage 11 code/data complete; commit `stage 11: exports`.
-2. Run `python -m exports.export_csv` then `python -m exports.build_excel`; writes the 3 CSVs, `exports/MANIFEST.json`, and the workbook.
+1. Stage 11 code/data complete; commit `stage 11: address bridge review`.
+2. Run `python -m exports.export_csv` then `python -m exports.build_excel`; writes the 3 CSVs, `exports/MANIFEST.json`, and `exports/WhyEngine_Revenue_Bridge_v2.xlsx`.
 3. Text starting `=`, `+`, `-`, `@`, tab or CR is prefixed with `'` in CSVs and Excel; keep that prefix.
 4. C10/C11 match C5/C6; C12 is flagged weeks only and each week's excess sums to that week's anomaly.
 5. `Data` holds the full C5+C6 tables plus the flagged list in L2:L7; `Bridge!B2` is the dropdown.
-6. Bridge order: Expected, Driver 1, All other, Actual; split table; check B9 must be 0; only Driver 1 is additive; overlap warning on the all-driver table.
-7. Workbook: 34 KB, no macros/external links/hidden sheets/volatile formulas; chart uses an invisible base series.
-8. Commands: `pytest tests/test_exports.py tests/test_manifest.py --cov=exports --cov=scripts.make_manifest --cov-branch`; `pytest -m "not spark"`; `pytest -m data`.
-9. LibreOffice is absent here; the recalc test is skipped with that reason and the Python check is 0.0. Install LibreOffice and rerun to exercise the real recalc path.
+6. Bridge order: Expected, Driver 1, All other, Actual; split table; check B9 must be 0; only Driver 1 is additive; overlap warning stays.
+7. Chart: base white/no border; up blue, down orange; base `MIN(start,end)`, height `ABS(amount)` via `MAX(±,0)`; axis thousands.
+8. "All drivers" shows only the selected week via IF formulas; unselected weeks are blank.
+9. Workbook v2: 36,616 B, no macros/external links/hidden sheets/volatile formulas.
+10. Commands: `pytest tests/test_exports.py tests/test_manifest.py --cov=exports --cov=scripts.make_manifest --cov-branch`; `pytest -m "not spark"`; `pytest -m data`.
+11. LibreOffice is absent here; positive/negative recalc tests skip with that reason; Python check is 0.0.
+12. The old `exports/WhyEngine_Revenue_Bridge.xlsx` is local-only/untracked (Excel lock); close Excel and delete it when convenient; v2 is canonical.
+13. Human: select a negative week (2001-02-26 or 2001-07-30) in Google Sheets and confirm `B9 = 0`, blue/orange bars, and only that week's drivers.
+14. Human BI build: Tableau Public URL + Power BI screenshots for Stage 12.
+
 10. Build Tableau Public and Power BI from `docs/dashboard_specs.md`; Tableau Public workbooks are public; Power BI web publishing needs a paid licence (verify).
 11. Save the Tableau URL and Power BI screenshots in `docs/img/`, then paste them so Stage 12 can record them.
 12. gitleaks finds only the gitignored `.env` in the working tree; staged scan is clean; pip-audit is clean.

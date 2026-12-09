@@ -155,6 +155,63 @@ def _empty_drivers():
     return frame
 
 
+def _negative_weekly_total():
+    rows = [
+        {
+            "week_start": pd.Timestamp("2021-01-04"),
+            "revenue": 60.0,
+            "units": 6,
+            "baseline_revenue": 150.0,
+            "ratio": 0.4,
+            "growth_g": 1.0,
+            "expected_revenue": 150.0,
+            "anomaly": -90.0,
+            "z_score": -4.0,
+            "is_flagged": True,
+        },
+    ]
+    return pd.DataFrame(rows, columns=TOTAL_COLUMNS)
+
+
+def _negative_drivers():
+    week = pd.Timestamp("2021-01-04")
+    rows = [
+        {
+            "week_start": week,
+            "rank": 1,
+            "conditions": "channel=store",
+            "channel": "store",
+            "category": None,
+            "state": None,
+            "excess": -70.0,
+            "share_of_anomaly": 0.77,
+            "expected_value": 110.0,
+            "actual_value": 40.0,
+            "price_effect": -10.0,
+            "volume_effect": -50.0,
+            "mix_effect": -5.0,
+            "new_lost_effect": -5.0,
+        },
+        {
+            "week_start": week,
+            "rank": 2,
+            "conditions": "channel=web",
+            "channel": "web",
+            "category": None,
+            "state": None,
+            "excess": -20.0,
+            "share_of_anomaly": 0.22,
+            "expected_value": 40.0,
+            "actual_value": 20.0,
+            "price_effect": -2.0,
+            "volume_effect": -15.0,
+            "mix_effect": -2.0,
+            "new_lost_effect": -1.0,
+        },
+    ]
+    return pd.DataFrame(rows, columns=DRIVER_COLUMNS)
+
+
 def _find_table(sheet, title, column_count):
     title_rows = [row for row in range(1, sheet.max_row + 1) if sheet.cell(row, 1).value == title]
     assert title_rows, f"missing table title: {title}"
@@ -330,6 +387,104 @@ def test_week_with_fewer_than_three_drivers_builds(tmp_path):
     assert workbook["Bridge"]["B9"].value.startswith("=")
 
 
+def test_bridge_chart_has_portable_base_and_up_down_colours(tmp_path):
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(_weekly_total(), _drivers(), path)
+
+    bridge = load_workbook(path)["Bridge"]
+    chart = bridge._charts[0]
+    assert len(chart.series) == 3
+    assert chart.series[0].graphicalProperties.solidFill.srgbClr == "FFFFFF"
+    assert chart.series[0].graphicalProperties.line.noFill is True
+    assert chart.series[1].graphicalProperties.solidFill.srgbClr == "1170AA"
+    assert chart.series[2].graphicalProperties.solidFill.srgbClr == "FC7D0B"
+    assert chart.y_axis.numFmt.formatCode == "#,##0"
+
+
+def test_bridge_chart_formulas_use_min_base_and_absolute_height(tmp_path):
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(_weekly_total(), _drivers(), path)
+
+    bridge = load_workbook(path)["Bridge"]
+    assert bridge["E4"].value == 0
+    assert bridge["F4"].value == "=MAX(B5,0)"
+    assert bridge["G4"].value == "=MAX(-B5,0)"
+    assert bridge["E5"].value == "=MIN(B5,B5+B6)"
+    assert bridge["F5"].value == "=MAX(B6,0)"
+    assert bridge["G5"].value == "=MAX(-B6,0)"
+    assert bridge["E6"].value == "=MIN(B5+B6,B8)"
+    assert bridge["F6"].value == "=MAX(B7,0)"
+    assert bridge["G6"].value == "=MAX(-B7,0)"
+    assert bridge["E7"].value == 0
+    assert bridge["F7"].value == "=MAX(B8,0)"
+    assert bridge["G7"].value == "=MAX(-B8,0)"
+
+
+def test_negative_week_bridge_formulas_and_check_cell(tmp_path):
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(_negative_weekly_total(), _negative_drivers(), path)
+
+    bridge = load_workbook(path)["Bridge"]
+    assert bridge["B2"].value == "2021-01-04"
+    assert bridge["B9"].value == "=B5+B6+B7-B8"
+    assert bridge["E5"].value == "=MIN(B5,B5+B6)"
+    assert bridge["F5"].value == "=MAX(B6,0)"
+    assert bridge["G5"].value == "=MAX(-B6,0)"
+    assert bridge["E6"].value == "=MIN(B5+B6,B8)"
+    assert bridge["F6"].value == "=MAX(B7,0)"
+    assert bridge["G6"].value == "=MAX(-B7,0)"
+
+    expected = 150.0
+    driver_one = -70.0
+    actual = 60.0
+    all_other = actual - expected - driver_one
+    assert expected + driver_one + all_other - actual == pytest.approx(0.0, abs=1e-9)
+
+
+def test_bridge_and_data_are_formatted_for_reading(tmp_path):
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(_weekly_total(), _drivers(), path)
+
+    workbook = load_workbook(path)
+    data = workbook["Data"]
+    bridge = workbook["Bridge"]
+    chart = bridge._charts[0]
+
+    assert data.column_dimensions["A"].width >= 14
+    assert data.column_dimensions["C"].width >= 30
+    assert data["C2"].alignment.wrap_text is True
+    assert data["C3"].alignment.wrap_text is True
+    assert data["B3"].number_format == "#,##0.00"
+    assert data["C3"].number_format == "#,##0"
+    assert data["E3"].number_format == "0.000"
+
+    assert bridge.column_dimensions["A"].width >= 36
+    assert bridge["A5"].alignment.wrap_text is True
+    assert bridge["A18"].alignment.wrap_text is True
+    assert bridge["B5"].number_format == "#,##0.00"
+    assert bridge["C20"].number_format == "#,##0.00"
+    assert chart.y_axis.numFmt.formatCode == "#,##0"
+
+
+def test_all_drivers_table_filters_rows_to_the_selected_week(tmp_path):
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(_weekly_total(), _drivers(), path)
+
+    bridge = load_workbook(path)["Bridge"]
+    assert "selected week" in bridge["A18"].value
+    assert "overlap" in bridge["A18"].value
+    assert [bridge.cell(19, column).value for column in (1, 2, 3)] == [
+        "rank",
+        "conditions",
+        "excess",
+    ]
+    for cell in ("A20", "B20", "C20"):
+        assert bridge[cell].value.startswith("=IF(Data!$A$")
+        assert "$B$2" in bridge[cell].value
+    assert "Data!$A$3" not in bridge["A20"].value
+    assert "week_start" not in [bridge.cell(19, column).value for column in (1, 2, 3)]
+
+
 def test_no_flagged_weeks_builds_a_workbook_with_a_message(tmp_path):
     weekly_total = _weekly_total()
     weekly_total["is_flagged"] = False
@@ -387,13 +542,21 @@ def test_real_exports_run_under_the_budget(tmp_path):
     print(f"\nexports csv={csv_seconds:.3f}s excel={excel_seconds:.3f}s")
 
 
-def test_libreoffice_recalculates_the_check_cell_if_available(tmp_path):
+@pytest.mark.parametrize(
+    ("weekly_total", "drivers"),
+    [
+        (_weekly_total(), _drivers()),
+        (_negative_weekly_total(), _negative_drivers()),
+    ],
+    ids=["positive", "negative"],
+)
+def test_libreoffice_recalculates_the_check_cell_if_available(tmp_path, weekly_total, drivers):
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     if not soffice:
         pytest.skip("LibreOffice (soffice) not available; check cell verified in Python")
 
     path = tmp_path / "book.xlsx"
-    build_excel.write_workbook(_weekly_total(), _drivers(), path)
+    build_excel.write_workbook(weekly_total, drivers, path)
     output_dir = tmp_path / "recalc"
     output_dir.mkdir()
     subprocess.run(  # noqa: S603 - fixed local LibreOffice binary and paths

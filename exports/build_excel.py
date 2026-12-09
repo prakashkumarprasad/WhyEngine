@@ -6,7 +6,7 @@ import pandas as pd
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
 from openpyxl.chart.shapes import GraphicalProperties
-from openpyxl.styles import Font
+from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
@@ -15,7 +15,7 @@ from engine.run import DRIVERS_NAME, FLAG_COLUMN, WEEKLY_TOTAL_NAME
 from exports.export_csv import sanitize_text
 
 DEFAULT_CONFIG = REPO_ROOT / "config" / "retail.yaml"
-DEFAULT_OUTPUT = Path(__file__).resolve().parent / "WhyEngine_Revenue_Bridge.xlsx"
+DEFAULT_OUTPUT = Path(__file__).resolve().parent / "WhyEngine_Revenue_Bridge_v2.xlsx"
 TOTAL_COLUMNS = (
     "week_start",
     "revenue",
@@ -45,6 +45,42 @@ DRIVER_COLUMNS = (
     "new_lost_effect",
 )
 FLAGGED_LIST_COLUMN = 12
+MONEY_COLUMNS = frozenset(
+    {
+        "revenue",
+        "baseline_revenue",
+        "expected_revenue",
+        "anomaly",
+        "excess",
+        "expected_value",
+        "actual_value",
+        "price_effect",
+        "volume_effect",
+        "mix_effect",
+        "new_lost_effect",
+    }
+)
+DECIMAL_COLUMNS = frozenset({"ratio", "growth_g", "share_of_anomaly"})
+DATA_WIDTHS = {
+    "A": 14,
+    "B": 16,
+    "C": 34,
+    "D": 16,
+    "E": 10,
+    "F": 10,
+    "G": 16,
+    "H": 16,
+    "I": 10,
+    "J": 10,
+    "K": 20,
+    "L": 18,
+    "M": 18,
+    "N": 18,
+}
+BRIDGE_WIDTHS = {"A": 38, "B": 40, "C": 18, "D": 24, "E": 14, "F": 14, "G": 14}
+UP_COLOUR = "1170AA"
+DOWN_COLOUR = "FC7D0B"
+BASE_COLOUR = "FFFFFF"
 
 
 def write_workbook(weekly_total: pd.DataFrame, drivers: pd.DataFrame, path) -> Path:
@@ -83,9 +119,12 @@ def _write_data(sheet, weekly_total: pd.DataFrame, drivers: pd.DataFrame) -> dic
     flagged = weekly.loc[weekly[FLAG_COLUMN]]
     sheet.cell(1, FLAGGED_LIST_COLUMN, "Flagged weeks")
     _bold(sheet.cell(1, FLAGGED_LIST_COLUMN))
+    _wrap(sheet.cell(1, FLAGGED_LIST_COLUMN))
     for offset, week in enumerate(flagged[WEEK_NAME]):
-        sheet.cell(2 + offset, FLAGGED_LIST_COLUMN, _cell_value(week))
+        cell = sheet.cell(2 + offset, FLAGGED_LIST_COLUMN, _cell_value(week))
+        _wrap(cell)
 
+    _set_widths(sheet, DATA_WIDTHS)
     driver_first = driver_title + 2
     return {
         "weekly_count": len(weekly),
@@ -98,22 +137,31 @@ def _write_data(sheet, weekly_total: pd.DataFrame, drivers: pd.DataFrame) -> dic
 
 
 def _write_table(sheet, title_row: int, title: str, frame: pd.DataFrame) -> None:
-    sheet.cell(title_row, 1, title)
-    _bold(sheet.cell(title_row, 1))
+    title_cell = sheet.cell(title_row, 1, title)
+    _bold(title_cell)
+    _wrap(title_cell)
     header_row = title_row + 1
     for column, name in enumerate(frame.columns, start=1):
-        sheet.cell(header_row, column, name)
-        _bold(sheet.cell(header_row, column))
+        header = sheet.cell(header_row, column, name)
+        _bold(header)
+        _wrap(header)
+    number_formats = [_number_format(name) for name in frame.columns]
     for row_offset, record in enumerate(frame.itertuples(index=False), start=header_row + 1):
         for column, value in enumerate(record, start=1):
-            sheet.cell(row_offset, column, _cell_value(value))
+            cell = sheet.cell(row_offset, column, _cell_value(value))
+            _wrap(cell)
+            number_format = number_formats[column - 1]
+            if number_format is not None:
+                cell.number_format = number_format
 
 
 def _write_bridge(sheet, layout: dict, weekly_total: pd.DataFrame) -> None:
+    _set_widths(sheet, BRIDGE_WIDTHS)
     sheet["A1"] = "Revenue bridge"
     _bold(sheet["A1"])
     if not layout["has_flagged"]:
         sheet["A2"] = "No flagged weeks; nothing to bridge."
+        _wrap_used_range(sheet)
         return
 
     weeks = weekly_total.loc[weekly_total[FLAG_COLUMN], WEEK_NAME]
@@ -183,38 +231,53 @@ def _write_bridge(sheet, layout: dict, weekly_total: pd.DataFrame) -> None:
     sheet["A17"] = "Split check (must match Driver 1)"
     sheet["B17"] = "=B16-B6"
 
-    sheet["A18"] = "All drivers (ranks can overlap; only Driver 1 is bridged)"
-    for column, name in enumerate(("week_start", "rank", "conditions", "excess"), start=1):
-        sheet.cell(19, column, name)
-        _bold(sheet.cell(19, column))
+    sheet["A18"] = "All drivers for the selected week (ranks can overlap; only Driver 1 is bridged)"
+    for column, name in enumerate(("rank", "conditions", "excess"), start=1):
+        header = sheet.cell(19, column, name)
+        _bold(header)
+        _wrap(header)
     for offset in range(layout["driver_count"]):
         data_row = driver_first + offset
         table_row = 20 + offset
-        for column, source in enumerate(
-            (WEEK_COLUMN, RANK_COLUMN, CONDITIONS_COLUMN, EXCESS_COLUMN), start=1
-        ):
-            sheet.cell(table_row, column, f"=Data!${source}${data_row}")
+        selected = f"Data!${WEEK_COLUMN}${data_row}=$B$2"
+        sheet.cell(table_row, 1, f'=IF({selected},Data!${RANK_COLUMN}${data_row},"")')
+        sheet.cell(
+            table_row,
+            2,
+            f'=IF({selected},Data!${CONDITIONS_COLUMN}${data_row},"")',
+        )
+        excess = sheet.cell(
+            table_row,
+            3,
+            f'=IF({selected},Data!${EXCESS_COLUMN}${data_row},"")',
+        )
+        excess.number_format = "#,##0.00"
 
     for row in (*range(5, 10), *range(12, 18)):
         sheet.cell(row, 2).number_format = "#,##0.00"
 
     _write_chart(sheet)
+    _wrap_used_range(sheet)
 
 
 def _write_chart(sheet) -> None:
     sheet["D3"] = "Bridge step"
     sheet["E3"] = "Base"
-    sheet["F3"] = "Amount"
+    sheet["F3"] = "Up"
+    sheet["G3"] = "Down"
     steps = (
-        ("Expected", 0, "=B5"),
-        ("Driver 1", "=MIN(B5,B5+B6)", "=ABS(B6)"),
-        ("All other", "=MIN(B5+B6,B8)", "=ABS(B7)"),
-        ("Actual", 0, "=B8"),
+        ("Expected", 0, "=MAX(B5,0)", "=MAX(-B5,0)"),
+        ("Driver 1", "=MIN(B5,B5+B6)", "=MAX(B6,0)", "=MAX(-B6,0)"),
+        ("All other", "=MIN(B5+B6,B8)", "=MAX(B7,0)", "=MAX(-B7,0)"),
+        ("Actual", 0, "=MAX(B8,0)", "=MAX(-B8,0)"),
     )
-    for row, (label, base, amount) in enumerate(steps, start=4):
+    for row, (label, base, up, down) in enumerate(steps, start=4):
         sheet.cell(row, 4, label)
         sheet.cell(row, 5, base)
-        sheet.cell(row, 6, amount)
+        sheet.cell(row, 6, up)
+        sheet.cell(row, 7, down)
+        for column in (5, 6, 7):
+            sheet.cell(row, column).number_format = "#,##0.00"
 
     chart = BarChart()
     chart.type = "col"
@@ -225,13 +288,18 @@ def _write_chart(sheet) -> None:
     chart.height = 8
     chart.width = 14
 
-    data = Reference(sheet, min_col=5, min_row=3, max_col=6, max_row=7)
+    data = Reference(sheet, min_col=5, min_row=3, max_col=7, max_row=7)
     categories = Reference(sheet, min_col=4, min_row=4, max_row=7)
     chart.add_data(data, titles_from_data=True)
     chart.set_categories(categories)
-    chart.series[0].graphicalProperties = GraphicalProperties(noFill=True)
-    chart.series[1].graphicalProperties = GraphicalProperties(solidFill="0072B2")
-    sheet.add_chart(chart, "H9")
+
+    base = GraphicalProperties(solidFill=BASE_COLOUR)
+    base.line.noFill = True
+    chart.series[0].graphicalProperties = base
+    chart.series[1].graphicalProperties = GraphicalProperties(solidFill=UP_COLOUR)
+    chart.series[2].graphicalProperties = GraphicalProperties(solidFill=DOWN_COLOUR)
+    chart.y_axis.numFmt = "#,##0"
+    sheet.add_chart(chart, "I9")
 
 
 def _write_readme(sheet, layout: dict) -> None:
@@ -247,6 +315,33 @@ def _write_readme(sheet, layout: dict) -> None:
 
 def _bold(cell) -> None:
     cell.font = Font(bold=True)
+
+
+def _wrap(cell) -> None:
+    cell.alignment = Alignment(wrap_text=True, vertical="top")
+
+
+def _wrap_used_range(sheet) -> None:
+    for row in sheet.iter_rows():
+        for cell in row:
+            _wrap(cell)
+
+
+def _set_widths(sheet, widths: dict[str, int]) -> None:
+    for column, width in widths.items():
+        sheet.column_dimensions[column].width = width
+
+
+def _number_format(name: str) -> str | None:
+    if name in MONEY_COLUMNS:
+        return "#,##0.00"
+    if name in ("units", "rank"):
+        return "#,##0"
+    if name in DECIMAL_COLUMNS:
+        return "0.000"
+    if name == "z_score":
+        return "#,##0.00"
+    return None
 
 
 def _cell_value(value):

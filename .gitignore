@@ -6,3 +6,4 @@ __pycache__/
 htmlcov/
 *.pyc
 .ipynb_checkpoints/
+~$*.xlsx
