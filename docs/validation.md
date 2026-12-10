@@ -136,6 +136,34 @@ still unit-tested directly (`compare_driver_to_truth`: ancestor and descendant h
   not flag.
 - One dataset only; Stage 13 adds a second.
 
+### Calendar-shift artefacts in the six production flags
+
+The six flags in the shipped retail series (`weekly_total.parquet`) are not independent demand
+anomalies. The detector compares each week with the same week **52 weeks (364 days)** earlier,
+but that is not a calendar-year alignment: the date drifts by one or two days, and a year with
+53 Mondays (2001) maps its last week to the first week of the same calendar year. At a seasonal
+step, the current week and the matched week can sit on opposite sides of the step.
+
+The table shows revenue in $M for the week before / the flagged week / the week after. "Current
+step" is the week-over-week move into and out of the flag; "matched step" is the same pair around
+the 52-week-matched week. The matched week is the middle value. Treat a clear step edge as a
+neighbouring week-over-week move of at least 10% in either the current or the matched year.
+
+| Flagged week | Current week ($M) | Matched week ($M) | Current step | Matched step | Reading |
+|---|---|---:|---:|---:|---|
+| 2000-02-28 | 22.8 / 24.1 / 23.1 | 23.4 / 20.1 / 23.3 | +5.9% / -4.3% | -14.4% / +15.9% | Matched week is a prior-year late-February trough; a +/-1-week baseline cuts the anomaly by 74%. Leap-week shift. |
+| 2000-03-13 | 23.1 / 23.6 / 22.8 | 23.3 / 21.2 / 22.5 | +2.1% / -3.1% | -8.9% / +5.9% | **Borderline**: matched week is a smaller one-week trough; a +/-1-week baseline cuts the anomaly by 72%, so it likely belongs here. |
+| 2001-01-01 | 79.5 / 27.9 / 24.0 | 77.4 / 24.0 / 22.1 | -64.9% / -14.0% | -69.1% / -7.6% | New Year step; the matched week is already post-step. |
+| 2001-02-26 | 23.0 / 18.8 / 24.0 | 22.8 / 24.1 / 23.1 | -18.2% / +27.6% | +5.9% / -4.3% | Late-February trough; the matched leap week is normal/high. |
+| 2001-07-30 | 22.7 / 37.4 / 54.1 | 23.2 / 48.0 / 54.1 | +64.9% / +44.7% | +106.8% / +12.8% | Back-to-school step; the matched week is already fully stepped up. |
+| 2001-12-31 | 79.1 / 44.5 / 23.9 | 79.5 / 27.9 / 24.0 | -43.8% / -46.2% | -64.9% / -14.0% | New Year step; 2001 has 53 Mondays, so the matched week is 2001-01-01, not the prior-year holiday week. |
+
+**Result: 5 of the 6 are clear step-edge artefacts; the sixth (2000-03-13) is a borderline
+prior-year trough. Broadly, all 6 are calendar-alignment related.** The 3.06% flag rate therefore
+overstates genuine demand anomalies. The engine was not changed; it has no calendar-seasonal
+alignment or 53-week correction. This warning applies to the six production flags, not to the
+planted-shock recall measurement above.
+
 ## Reproduce
 
 ```

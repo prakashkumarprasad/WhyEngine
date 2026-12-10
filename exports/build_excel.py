@@ -16,7 +16,7 @@ from engine.run import DRIVERS_NAME, FLAG_COLUMN, WEEKLY_TOTAL_NAME
 from exports.export_csv import sanitize_text
 
 DEFAULT_CONFIG = REPO_ROOT / "config" / "retail.yaml"
-DEFAULT_OUTPUT = Path(__file__).resolve().parent / "WhyEngine_Revenue_Bridge_v2.xlsx"
+DEFAULT_OUTPUT = Path(__file__).resolve().parent / "WhyEngine_Revenue_Bridge.xlsx"
 TOTAL_COLUMNS = (
     "week_start",
     "revenue",
@@ -46,6 +46,7 @@ DRIVER_COLUMNS = (
     "new_lost_effect",
 )
 FLAGGED_LIST_COLUMN = 12
+DRIVER_KEY_COLUMN = 18
 MONEY_COLUMNS = frozenset(
     {
         "revenue",
@@ -77,11 +78,13 @@ DATA_WIDTHS = {
     "L": 18,
     "M": 18,
     "N": 18,
+    "R": 18,
 }
-BRIDGE_WIDTHS = {"A": 38, "B": 40, "C": 18, "D": 24, "E": 14, "F": 14, "G": 14}
+BRIDGE_WIDTHS = {"A": 38, "B": 40, "C": 18, "D": 24, "E": 14, "F": 14, "G": 14, "H": 14, "I": 14}
 UP_COLOUR = "1170AA"
 DOWN_COLOUR = "FC7D0B"
 BASE_COLOUR = "FFFFFF"
+TOTAL_COLOUR = "595959"
 
 
 def write_workbook(weekly_total: pd.DataFrame, drivers: pd.DataFrame, path) -> Path:
@@ -126,6 +129,19 @@ def _write_data(sheet, weekly_total: pd.DataFrame, drivers: pd.DataFrame) -> dic
         cell.number_format = "yyyy-mm-dd"
         _wrap(cell)
 
+    driver_title = len(weekly) + 4
+    _write_table(sheet, driver_title, "Drivers", drivers)
+    key_header = sheet.cell(driver_title + 1, DRIVER_KEY_COLUMN, "Week|rank key")
+    _bold(key_header)
+    _wrap(key_header)
+    for offset, record in enumerate(drivers.itertuples(index=False), start=driver_title + 2):
+        key_cell = sheet.cell(
+            offset,
+            DRIVER_KEY_COLUMN,
+            sanitize_text(f"{pd.Timestamp(record.week_start):%Y-%m-%d}|{record.rank}"),
+        )
+        _wrap(key_cell)
+
     _set_widths(sheet, DATA_WIDTHS)
     driver_first = driver_title + 2
     return {
@@ -135,6 +151,7 @@ def _write_data(sheet, weekly_total: pd.DataFrame, drivers: pd.DataFrame) -> dic
         "has_flagged": not flagged.empty,
         "driver_first": driver_first,
         "driver_last": max(driver_first, driver_title + 1 + len(drivers)),
+        "driver_key_column": DRIVER_KEY_COLUMN,
     }
 
 
@@ -245,22 +262,28 @@ def _write_bridge(sheet, layout: dict, weekly_total: pd.DataFrame) -> None:
         header = sheet.cell(19, column, name)
         _bold(header)
         _wrap(header)
-    for offset in range(layout["driver_count"]):
-        data_row = driver_first + offset
+    key_letter = get_column_letter(DRIVER_KEY_COLUMN)
+    key_range = f"Data!${key_letter}${driver_first}:${key_letter}${driver_last}"
+    for offset in range(3):
+        rank = offset + 1
         table_row = 20 + offset
-        selected = f"Data!${WEEK_COLUMN}${data_row}=$B$2"
-        sheet.cell(table_row, 1, f'=IF({selected},Data!${RANK_COLUMN}${data_row},"")')
+        match_key = f'TEXT($B$2,"yyyy-mm-dd")&"|"&{rank}'
+        sheet.cell(
+            table_row,
+            1,
+            f'=IFERROR(INDEX(Data!$B${driver_first}:$B${driver_last},MATCH({match_key},{key_range},0)),"")',
+        )
         sheet.cell(
             table_row,
             2,
-            f'=IF({selected},Data!${CONDITIONS_COLUMN}${data_row},"")',
+            f'=IFERROR(INDEX(Data!$C${driver_first}:$C${driver_last},MATCH({match_key},{key_range},0)),"")',
         )
-        excess = sheet.cell(
+        excess_cell = sheet.cell(
             table_row,
             3,
-            f'=IF({selected},Data!${EXCESS_COLUMN}${data_row},"")',
+            f'=IFERROR(INDEX(Data!$G${driver_first}:$G${driver_last},MATCH({match_key},{key_range},0)),"")',
         )
-        excess.number_format = "#,##0.00"
+        excess_cell.number_format = "#,##0.00"
 
     for row in (*range(5, 10), *range(12, 18)):
         sheet.cell(row, 2).number_format = "#,##0.00"
@@ -272,30 +295,40 @@ def _write_bridge(sheet, layout: dict, weekly_total: pd.DataFrame) -> None:
 def _write_chart(sheet) -> None:
     sheet["D3"] = "Bridge step"
     sheet["E3"] = "Base"
-    sheet["F3"] = "Up"
-    sheet["G3"] = "Down"
+    sheet["F3"] = "Driver up"
+    sheet["G3"] = "Driver down"
+    sheet["H3"] = "Totals up"
+    sheet["I3"] = "Totals down"
     steps = (
-        ("Expected", 0, '=IF($B$3<>"OK",0,MAX(B5,0))', '=IF($B$3<>"OK",0,MAX(-B5,0))'),
+        ("Expected", 0, 0, 0, '=IF($B$3<>"OK",0,MAX(B5,0))', '=IF($B$3<>"OK",0,MAX(-B5,0))'),
         (
             "Driver 1",
             '=IF($B$3<>"OK",0,MIN(B5,B5+B6))',
             '=IF($B$3<>"OK",0,MAX(B6,0))',
             '=IF($B$3<>"OK",0,MAX(-B6,0))',
+            0,
+            0,
         ),
         (
             "All other",
             '=IF($B$3<>"OK",0,MIN(B5+B6,B8))',
             '=IF($B$3<>"OK",0,MAX(B7,0))',
             '=IF($B$3<>"OK",0,MAX(-B7,0))',
+            0,
+            0,
         ),
-        ("Actual", 0, '=IF($B$3<>"OK",0,MAX(B8,0))', '=IF($B$3<>"OK",0,MAX(-B8,0))'),
+        ("Actual", 0, 0, 0, '=IF($B$3<>"OK",0,MAX(B8,0))', '=IF($B$3<>"OK",0,MAX(-B8,0))'),
     )
-    for row, (label, base, up, down) in enumerate(steps, start=4):
+    for row, (label, base, driver_up, driver_down, total_up, total_down) in enumerate(
+        steps, start=4
+    ):
         sheet.cell(row, 4, label)
         sheet.cell(row, 5, base)
-        sheet.cell(row, 6, up)
-        sheet.cell(row, 7, down)
-        for column in (5, 6, 7):
+        sheet.cell(row, 6, driver_up)
+        sheet.cell(row, 7, driver_down)
+        sheet.cell(row, 8, total_up)
+        sheet.cell(row, 9, total_down)
+        for column in (5, 6, 7, 8, 9):
             sheet.cell(row, column).number_format = "#,##0.00"
 
     chart = BarChart()
@@ -307,7 +340,7 @@ def _write_chart(sheet) -> None:
     chart.height = 8
     chart.width = 14
 
-    data = Reference(sheet, min_col=5, min_row=3, max_col=7, max_row=7)
+    data = Reference(sheet, min_col=5, min_row=3, max_col=9, max_row=7)
     categories = Reference(sheet, min_col=4, min_row=4, max_row=7)
     chart.add_data(data, titles_from_data=True)
     chart.set_categories(categories)
@@ -317,6 +350,8 @@ def _write_chart(sheet) -> None:
     chart.series[0].graphicalProperties = base
     chart.series[1].graphicalProperties = GraphicalProperties(solidFill=UP_COLOUR)
     chart.series[2].graphicalProperties = GraphicalProperties(solidFill=DOWN_COLOUR)
+    chart.series[3].graphicalProperties = GraphicalProperties(solidFill=TOTAL_COLOUR)
+    chart.series[4].graphicalProperties = GraphicalProperties(solidFill=TOTAL_COLOUR)
     chart.y_axis.numFmt = "#,##0"
     sheet.add_chart(chart, "I9")
 

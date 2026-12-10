@@ -420,11 +420,13 @@ def test_bridge_chart_has_portable_base_and_up_down_colours(tmp_path):
 
     bridge = load_workbook(path)["Bridge"]
     chart = bridge._charts[0]
-    assert len(chart.series) == 3
+    assert len(chart.series) == 5
     assert chart.series[0].graphicalProperties.solidFill.srgbClr == "FFFFFF"
     assert chart.series[0].graphicalProperties.line.noFill is True
     assert chart.series[1].graphicalProperties.solidFill.srgbClr == "1170AA"
     assert chart.series[2].graphicalProperties.solidFill.srgbClr == "FC7D0B"
+    assert chart.series[3].graphicalProperties.solidFill.srgbClr == "595959"
+    assert chart.series[4].graphicalProperties.solidFill.srgbClr == "595959"
     assert chart.y_axis.numFmt.formatCode == "#,##0"
 
 
@@ -434,17 +436,25 @@ def test_bridge_chart_formulas_use_min_base_and_absolute_height(tmp_path):
 
     bridge = load_workbook(path)["Bridge"]
     assert bridge["E4"].value == 0
-    assert bridge["F4"].value == '=IF($B$3<>"OK",0,MAX(B5,0))'
-    assert bridge["G4"].value == '=IF($B$3<>"OK",0,MAX(-B5,0))'
+    assert bridge["F4"].value == 0
+    assert bridge["G4"].value == 0
+    assert bridge["H4"].value == '=IF($B$3<>"OK",0,MAX(B5,0))'
+    assert bridge["I4"].value == '=IF($B$3<>"OK",0,MAX(-B5,0))'
     assert bridge["E5"].value == '=IF($B$3<>"OK",0,MIN(B5,B5+B6))'
     assert bridge["F5"].value == '=IF($B$3<>"OK",0,MAX(B6,0))'
     assert bridge["G5"].value == '=IF($B$3<>"OK",0,MAX(-B6,0))'
+    assert bridge["H5"].value == 0
+    assert bridge["I5"].value == 0
     assert bridge["E6"].value == '=IF($B$3<>"OK",0,MIN(B5+B6,B8))'
     assert bridge["F6"].value == '=IF($B$3<>"OK",0,MAX(B7,0))'
     assert bridge["G6"].value == '=IF($B$3<>"OK",0,MAX(-B7,0))'
+    assert bridge["H6"].value == 0
+    assert bridge["I6"].value == 0
     assert bridge["E7"].value == 0
-    assert bridge["F7"].value == '=IF($B$3<>"OK",0,MAX(B8,0))'
-    assert bridge["G7"].value == '=IF($B$3<>"OK",0,MAX(-B8,0))'
+    assert bridge["F7"].value == 0
+    assert bridge["G7"].value == 0
+    assert bridge["H7"].value == '=IF($B$3<>"OK",0,MAX(B8,0))'
+    assert bridge["I7"].value == '=IF($B$3<>"OK",0,MAX(-B8,0))'
 
 
 def test_negative_week_bridge_formulas_and_check_cell(tmp_path):
@@ -560,8 +570,9 @@ def test_formulas_have_no_text_date_comparisons(tmp_path):
     for cell in _formula_cells(workbook):
         formula = cell.value
         assert re.search(r"\d{4}-\d{2}-\d{2}", formula) is None
-        assert "TEXT(" not in formula.upper()
         assert "DATEVALUE(" not in formula.upper()
+        if cell.coordinate not in {"A20", "B20", "C20", "A21", "B21", "C21", "A22", "B22", "C22"}:
+            assert "TEXT(" not in formula.upper()
 
     for address in ("B3", "B5", "B6", "B8", "B12", "B15", "A20", "B20", "C20"):
         assert "$B$2" in bridge[address].value
@@ -583,11 +594,32 @@ def test_all_drivers_table_filters_rows_to_the_selected_week(tmp_path):
         "conditions",
         "excess",
     ]
-    for cell in ("A20", "B20", "C20"):
-        assert bridge[cell].value.startswith("=IF(Data!$A$")
-        assert "$B$2" in bridge[cell].value
-    assert "Data!$A$3" not in bridge["A20"].value
+    for rank, address in ((1, "A20"), (2, "A21"), (3, "A22")):
+        formula = bridge[address].value
+        assert formula.startswith("=IFERROR(INDEX(Data!$B$")
+        assert f'MATCH(TEXT($B$2,"yyyy-mm-dd")&"|"&{rank},Data!$R$8:$R$9,0)' in formula
+        assert formula.endswith(',"")')
+    assert bridge["B20"].value.startswith("=IFERROR(INDEX(Data!$C$")
+    assert bridge["C20"].value.startswith("=IFERROR(INDEX(Data!$G$")
+    assert bridge["C20"].number_format == "#,##0.00"
     assert "week_start" not in [bridge.cell(19, column).value for column in (1, 2, 3)]
+
+
+def test_all_drivers_fixed_rows_use_rank_order_for_every_flagged_week(tmp_path):
+    totals = pd.read_parquet(DATA_DIR / "weekly_total.parquet")
+    drivers = pd.read_parquet(DATA_DIR / "drivers.parquet")
+    path = tmp_path / "book.xlsx"
+    build_excel.write_workbook(totals, drivers, path)
+
+    bridge = load_workbook(path)["Bridge"]
+    for rank, address in ((1, "A20"), (2, "A21"), (3, "A22")):
+        formula = bridge[address].value
+        assert formula.startswith("=IFERROR(INDEX(Data!$B$")
+        assert f'MATCH(TEXT($B$2,"yyyy-mm-dd")&"|"&{rank},Data!$R$' in formula
+        assert formula.endswith(',"")')
+    assert bridge["B20"].value.startswith("=IFERROR(INDEX(Data!$C$")
+    assert bridge["C20"].value.startswith("=IFERROR(INDEX(Data!$G$")
+    assert bridge["C20"].number_format == "#,##0.00"
 
 
 def test_no_flagged_weeks_builds_a_workbook_with_a_message(tmp_path):
