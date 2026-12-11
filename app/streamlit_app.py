@@ -182,8 +182,14 @@ def render(totals, drivers, narratives, validation):
         )
     with st.expander("Limitations"):
         st.write(
-            "The app reads small precomputed files only. Detection is conservative, so some "
-            "moderate shocks are missed. Driver slices can overlap and shares may not add to 100%."
+            "The data is synthetic TPC-DS benchmark data, not real company results. "
+            "On this synthetic data most flagged weeks are calendar-shift artefacts of "
+            "seasonal steps: 5 of the 6 flagged weeks sit at a step edge "
+            "(see docs/validation.md). Read flagged weeks with caution. "
+            "Detection recall missed its 0.9 target; attribution top-3 (exact or partial) "
+            "is the validated part (about 0.90). Detection is on total revenue only, so a "
+            "mix shift without a total move is not flagged. Driver slices can overlap and "
+            "shares may not add to 100%."
         )
 
 

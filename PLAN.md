@@ -709,6 +709,7 @@ Follow Section 6. Finish with Appendix D ticked, 15-line handoff, commit "stage 
 - The bridge table: Expected total, then Driver 1 effect, then "All other cells", then Actual total. Driver 1's price, volume, mix and new/lost split sits in a second small table. **Only driver 1 is bridged** because lower-ranked drivers can overlap it; the others are listed in a table with that warning.
 - A **check cell** equals Expected + effects - Actual and must be 0.
 - A stacked-column bridge chart (an invisible base series plus visible series), since openpyxl cannot create Excel's native waterfall type.
+- **Locale note:** The fixed all-driver rows use `TEXT($B$2,"yyyy-mm-dd")&"|"&rank` to build the week|rank match key. `TEXT` date output can differ under other regional/locale settings; if a selected week shows blank driver rows in Excel, confirm the workbook locale reads `yyyy-mm-dd` as year-month-day, or rebuild the key from `YEAR/MONTH/DAY` parts.
 
 **Dashboard specs (`docs/dashboard_specs.md`, written by the agent, built by you)**
 - *Tableau Public:* sheet 1 timeline with flagged weeks highlighted; sheet 2 top drivers for the selected week; sheet 3 heatmap of excess by category and state from `flagged_week_cells.csv`; one dashboard with a week filter. Title it "Synthetic benchmark data". Colour-blind-safe palette. Tableau Public workbooks are public by design.

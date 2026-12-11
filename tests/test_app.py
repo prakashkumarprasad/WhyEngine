@@ -345,6 +345,17 @@ def test_app_chart_marks_flagged_weeks_by_shape_and_colour():
         assert token in source
 
 
+def test_app_limitations_mention_calendar_shift_artefacts_and_attribution(monkeypatch, tmp_path):
+    data_dir = _make_data_dir(tmp_path)
+    at = _run(monkeypatch, data_dir)
+    assert not at.exception
+    visible = _visible_text(at).lower()
+    assert "calendar-shift artefact" in visible
+    assert "missed its 0.9 target" in visible
+    assert "attribution top-3" in visible
+    assert "validated part" in visible
+
+
 def test_app_imports_are_declared_in_requirements():
     declared = set()
     for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
