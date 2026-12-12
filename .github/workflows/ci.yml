@@ -23,6 +23,12 @@ jobs:
             requirements-dev.txt
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
+      - name: Verify committed data manifests
+        run: python -c "from pathlib import Path; from scripts.make_manifest import verify_manifest; verify_manifest(Path('data/gold')); verify_manifest(Path('exports'))"
+      - name: Audit runtime requirements
+        run: pip-audit -r requirements.txt
+      - name: Audit development requirements
+        run: pip-audit -r requirements-dev.txt
       - name: Ruff format check
         run: ruff format --check .
       - name: Ruff lint
