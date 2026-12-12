@@ -235,12 +235,16 @@ Stage 11 exports: `exports/export_csv.py::sanitize_text(value)`, `sanitize_frame
 | 11 | negative-week check | fixture 150 + (-70) + (-20) - 60 = 0; real 2001-02-26/2001-07-30 use `B7 = B8-B5-B6`, so `B9 = 0` | 0 |
 | 11 | LibreOffice recalc | not installed; valid positive/negative and missing-week tests skip with reason; Python checks show 0/`WEEK NOT FOUND` formulas | 0; messages |
 | 11 | Google Sheets | **Confirmed after D42/D43 for 2001-02-26 and 2001-12-31**: Status OK, B9 = 0, split check = 0, no #N/A, chart floats correctly, numbers match the app. Excel desktop and LibreOffice still unverified | human confirm |
-| 11 | human BI build | pending: Tableau Public URL and Power BI screenshots | record in Stage 12 |
+| 11 | human BI build | done (Tableau Public URL + Power BI screenshots; recorded under "Stage 12 inputs") | recorded |
+
+## Stage 12 inputs (recorded; Stage 12 not started)
+- Tableau Public: https://public.tableau.com/views/WhyEngineRoot-CauseExplorer/WhyEngineRoot-CauseExplorer?:language=en-US&publish=yes&:sid=&:redirect=auth&:display_count=n&:origin=viz_share_link
+- Power BI screenshots: `docs/img/powerbi_overview.png`, `docs/img/powerbi_drivers.png` (synthetic data only; no personal paths in the images or their metadata)
 
 ## Open issues for the human
 - Remove any stale local `exports/WhyEngine_Revenue_Bridge_v2.xlsx` if present; `exports/WhyEngine_Revenue_Bridge.xlsx` is canonical (D40). Excel is closed, so the original name is tracked again.
 - Google Sheets confirmed for 2001-02-26 and 2001-12-31 (Status OK, B9 = 0, split check = 0, no #N/A, chart floats, numbers match app). Excel desktop and LibreOffice remain unverified.
-- Build the Tableau Public dashboard and Power BI report from `docs/dashboard_specs.md`; paste the Tableau URL and save Power BI screenshots in `docs/img/` for Stage 12.
+- Tableau Public and Power BI are built; both links/screenshots are recorded under "Stage 12 inputs".
 - Push the repo and confirm both GitHub Actions jobs are green; enable Dependabot alerts and secret scanning.
 - CI `spark-tests` still needs confirmation: it now covers 40 Spark tests (27 Silver + 13 Gold) with PySpark 4.2.0/Java 17 and 90% coverage on `pipeline.transforms`. Paste the result.
 - Stage 2 and Stage 3 Databricks builds are verified: C2, C3, the Volume Parquet and the manifest all exist; rows and revenue reconcile.
@@ -338,7 +342,7 @@ Stage 11 exports: `exports/export_csv.py::sanitize_text(value)`, `sanitize_frame
 - Tests: written first (red: 7 failed from string weeks and old formulas) -> green 28 passed, 3 skipped (LibreOffice absent). Stage 11 coverage 99% total (build_excel 99%, export_csv 98%, manifest 97%). Full non-spark 372 passed, 4 skipped, 40 Spark deselected; data 2 passed.
 - Verified real outputs: C10 261x10/31,208 B; C11 18x14/3,412 B; C12 8,730x7/611,599 B; all 6 per-week excess sums equal the anomaly within 1e-6 relative. Workbook 3 visible sheets; Data weekly/driver/flagged week cells and Bridge B2 are real `datetime` cells (`data_type="d"`, `yyyy-mm-dd`); dropdown `Data!$L$2:$L$7`; status formula B3; B5-B9/split/chart gated on B3; 1 chart (base white/no border, totals grey `595959`, driver up `1170AA`, driver down `FC7D0B`, axis `#,##0`); fixed all-driver rows 20-22 via Data key column R; no external links/macros/hidden sheets/INDIRECT/OFFSET/text-date comparisons. Target 2001-02-26: expected 24,007,684.74, Driver 1 -3,338,721.75, all other -1,834,510.82, actual 18,834,452.16, check 0, 3 drivers. CSV 0.291 s warm (1.117 s cold), Excel 0.117 s warm (1.002 s cold), budget <10 s each. LibreOffice absent, so positive/negative/missing-week recalc tests skip with that reason; Python reimplementation covers every flagged week.
 - Human check 2026-12-09: Google Sheets import of the fixed workbook passed for 2001-02-26 and 2001-12-31: Status OK, B9 = 0, split check = 0, no #N/A, chart floats correctly, numbers match the app. Excel desktop and LibreOffice still unverified.
-- Decisions D37 (C4 CSV + LF pin), D38 (full Data sheet + flagged list), D39 (portable chart with grey totals), D40 (original filename once Excel closed), D41 (fixed all-driver rows 20-22 via week|rank key), and D42 (real-date week key + visible status/error gates) recorded. Human BI build and Tableau/Power BI links/screenshots remain for Stage 12.
+- Decisions D37 (C4 CSV + LF pin), D38 (full Data sheet + flagged list), D39 (portable chart with grey totals), D40 (original filename once Excel closed), D41 (fixed all-driver rows 20-22 via week|rank key), and D42 (real-date week key + visible status/error gates) recorded. Human BI build is done; the Tableau/Power BI links and screenshots are recorded under "Stage 12 inputs".
 - Gate checklist:
 ```
 Gate checklist for Stage 11
@@ -361,4 +365,4 @@ Final: [x] ruff format --check  [x] ruff check  [x] pytest green  [x] gitleaks c
 9. Commands: `pytest tests/test_exports.py tests/test_manifest.py --cov=exports --cov=scripts.make_manifest --cov-branch`; `pytest -m "not spark"`; `pytest -m data`.
 10. LibreOffice is absent here; positive/negative/missing-week recalc tests skip; Python reimplementation checks every flagged week.
 11. Google Sheets confirmed for 2001-02-26 and 2001-12-31; Excel desktop and LibreOffice still unverified.
-12. Human BI build: Tableau Public URL and Power BI screenshots for Stage 12.
+12. Human BI build done: Tableau Public URL and Power BI screenshots recorded under "Stage 12 inputs".
