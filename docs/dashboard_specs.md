@@ -16,7 +16,7 @@ Text values that start with `=`, `+`, `-`, `@`, tab or carriage return are prefi
 with a single quote in both the CSVs and the workbook; keep that prefix.
 
 Build the workbooks from these files. Record the final Tableau Public link and the
-Power BI screenshot paths in `progress.md`.
+Power BI screenshot paths in your local (uncommitted) progress notes.
 
 ## Tableau Public
 
@@ -83,7 +83,7 @@ different mark shape, so colour is not the only cue.
    ("Use as Filter") so clicking a week filters sheets 2 and 3. Keep a visible
    week filter card or selected-week text so the state is obvious.
 5. Add a short text box: "Detection is conservative; see limitations."
-6. Save to Tableau Public, then copy the workbook URL into `progress.md`.
+6. Save to Tableau Public, then record the workbook URL in your local (uncommitted) progress notes.
 
 ## Power BI Desktop
 
@@ -151,5 +151,5 @@ Driver 1 New/Lost =
    otherwise keep it outside the repo.
 2. File -> Export -> PNG for each page; save as
    `docs/img/powerbi-page1.png` and `docs/img/powerbi-page2.png`.
-3. Record the screenshot paths (and the Tableau Public URL) in `progress.md`.
+3. Record the screenshot paths (and the Tableau Public URL) in your local (uncommitted) progress notes.
 4. Do not publish confidential data; this dataset is synthetic benchmark data.

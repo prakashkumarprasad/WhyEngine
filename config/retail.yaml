@@ -1,4 +1,4 @@
-# WhyEngine retail config: Stage 4 defaults (PLAN.md Section "Stage 4").
+# WhyEngine retail config: Stage 4 defaults.
 data_path: data/gold/weekly_cells.parquet
 time_column: week_start
 dimensions:

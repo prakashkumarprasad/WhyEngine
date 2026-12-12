@@ -5,16 +5,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 APPROVED_RUNTIME = {"streamlit", "pandas", "pyarrow"}
 TOP_LEVEL_PACKAGES = ["pipeline", "engine", "validation", "narrate", "app", "exports"]
-PROGRESS_HEADINGS = [
-    "## Project snapshot (static)",
-    "## Environment (facts, not assumptions)",
-    "## Stage status",
-    "## Contracts (authoritative; change only through a Decision)",
-    "## Decisions log (append only)",
-    "## Numbers (measured vs budget)",
-    "## Open issues for the human",
-    "## Stage entries",
-]
+LOCAL_MEMORY_FILES = ("AGENTS.md", "progress.md", "PLAN.md")
 PLACEHOLDER_VALUES = {"", "changeme", "placeholder", "your-key-here", "null", "none"}
 
 
@@ -63,12 +54,14 @@ def test_env_example_has_only_placeholders():
         assert _is_placeholder(value.strip()), f"real-looking secret for {key}"
 
 
-def test_agents_and_progress_files_exist():
-    agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    progress = (REPO_ROOT / "progress.md").read_text(encoding="utf-8")
-    assert agents.strip()
-    for heading in PROGRESS_HEADINGS:
-        assert heading in progress, f"missing heading: {heading}"
+def test_local_memory_files_are_excluded_from_git():
+    exclude = REPO_ROOT / ".git" / "info" / "exclude"
+    entries = set()
+    if exclude.exists():
+        entries = {line.strip() for line in exclude.read_text(encoding="utf-8").splitlines()}
+    for name in LOCAL_MEMORY_FILES:
+        if (REPO_ROOT / name).exists():
+            assert name in entries, f"{name} must be listed in .git/info/exclude"
 
 
 def test_top_level_packages_import():
