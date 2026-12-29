@@ -1,2 +1,2 @@
 # Spark tests only (CI, Linux, Java 17). Not installed locally or in the app.
-pyspark==4.2.0
+pyspark==4.3.0
